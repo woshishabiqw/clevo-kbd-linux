@@ -34,15 +34,32 @@ SCMD(0, 0x67, ARGS)
   → EC: FDAT=0x02, FBUF=PWM, FCMD=0xC4
 ```
 
-## 安装
+## 图形界面面板（Rust）
 
-### 方式一：deb 包（推荐）
+用 Rust + GTK3 FFI 编写的原生面板（纯标准库，无需 gtk dev 包）：
 
 ```bash
-sudo dpkg -i clevo-kbd-control_1.0-1_amd64.deb
+# 需要 acpi_call 模块已加载，且以 root 运行（写 /proc/acpi/call）
+sudo clevo-kbd-gui
 ```
 
-deb 包包含预编译模块（内核 `7.0.0-44-generic`）。其他内核版本请用源码编译。
+功能：
+- 亮度滑块（0-9 + 关灯/开灯）
+- 灯效模式按钮（需实测哪些在本机硬件有效）
+- 颜色选择器（需硬件支持 RGB）
+- 开机后可从应用程序菜单启动「键盘背光控制」
+
+源码在 `gui-rs/`，编译：`cargo build --release`。
+
+## 安装
+
+### 方式一：deb 包（推荐，含 CLI + GUI）
+
+```bash
+sudo dpkg -i clevo-kbd-control_1.1-1_amd64.deb
+```
+
+deb 包包含预编译模块（内核 `7.0.0-44-generic`）、`kbdctl` 命令和 `clevo-kbd-gui` 面板。其他内核版本请用源码编译。
 
 ### 方式二：源码编译
 
