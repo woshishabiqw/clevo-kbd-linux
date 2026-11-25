@@ -1,0 +1,17 @@
+[Unit]
+Description=Clevo/Hasee Fn Hotkeys + Keyboard Backlight
+After=graphical.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# 加载 Fn 热键驱动
+ExecStart=/sbin/modprobe -q wmi
+ExecStart=/bin/sh -c 'insmod /home/daikali407/文档/deepseek-harness/default-workspace/fn-key-fix/clevo_wmi_keys.ko 2>/dev/null || true'
+# 加载键盘灯控制所需模块
+ExecStart=/bin/sh -c 'insmod /home/daikali407/文档/deepseek-harness/default-workspace/fn-key-fix/acpi_call.ko 2>/dev/null || true'
+# 恢复上次亮度
+ExecStart=/bin/sh -c 'python3 /home/daikali407/文档/deepseek-harness/default-workspace/fn-key-fix/kbdctl.py on 2>/dev/null || true'
+
+[Install]
+WantedBy=multi-user.target
