@@ -56,7 +56,7 @@ sudo clevo-kbd-gui
 ### 方式一：deb 包（推荐，含 CLI + GUI）
 
 ```bash
-sudo dpkg -i clevo-kbd-control_1.2-1_amd64.deb
+sudo dpkg -i clevo-kbd-control_1.3-1_amd64.deb
 ```
 
 deb 包包含预编译模块（内核 `7.0.0-44-generic`）、`kbdctl` 命令和 `clevo-kbd-gui` 面板。其他内核版本请用源码编译。
