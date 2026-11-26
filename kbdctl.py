@@ -10,6 +10,8 @@ kbdctl - Clevo 键盘背光命令行工具（免 root，通过守护进程 socke
   kbdctl level <0-9>
   kbdctl up | down
   kbdctl idle on | off          # 省电模式（空闲渐暗）
+  kbdctl timeout <秒>           # 设置空闲超时（默认 8 秒）
+  kbdctl reset                  # 恢复默认设置
 """
 import sys
 import json
@@ -64,6 +66,13 @@ def main():
         show(call({"action": "dim"}))
     elif cmd == "toggle":
         show(call({"action": "toggle"}))
+    elif cmd == "timeout":
+        if len(sys.argv) < 3:
+            print("用法: kbdctl timeout <秒>")
+            return
+        show(call({"action": "set_config", "key": "idle_timeout_s", "value": int(sys.argv[2])}))
+    elif cmd == "reset":
+        show(call({"action": "reset_config"}))
     elif cmd == "idle":
         if len(sys.argv) < 3 or sys.argv[2] not in ("on", "off"):
             print("用法: kbdctl idle on|off")

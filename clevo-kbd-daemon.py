@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """
-clevo-kbd-daemon - Clevo/神舟 键盘背光守护进程
+clevo-kbd-daemon - Clevo/神舟 键盘背光守护进程 (v5)
 
-职责:
-  1. 监听 Fn 热键（内核驱动翻译成 Linux 按键），控制键盘背光
-  2. 提供 Unix socket 控制接口（GUI / 命令行免 root 使用）
-  3. 省电模式：空闲指定时间后逐渐变暗，有输入再亮起
+功能:
+  1. Fn 热键控制键盘背光
+  2. Unix socket 免 root 控制接口
+  3. 省电模式: 空闲 N 秒渐暗，有输入渐亮
+  4. 配置持久化到 SQLite (/var/lib/clevo-kbd/config.db)
 
-亮度约定（UI 层）: 0 = 最暗, 9 = 最亮
-硬件映射: hw_level = 9 - ui_level  (硬件 0=最亮, 9=最暗)
+亮度约定: 0 = 最暗, 9 = 最亮
+硬件映射: hw = 9 - ui
 """
 import os
 import sys
@@ -18,37 +19,89 @@ import glob
 import time
 import signal
 import socket
+import sqlite3
 import threading
 import select
 
 ACPI_CALL = "/proc/acpi/call"
-STATE_FILE = "/var/lib/clevo-kbd/level"
-IDLE_FILE = "/var/lib/clevo-kbd/idle_dim"
-CONFIG_FILE = "/etc/clevo-kbd/mapping.json"
+CONFIG_DB = "/var/lib/clevo-kbd/config.db"
+MAPPING_FILE = "/etc/clevo-kbd/mapping.json"
 SOCK_PATH = "/run/clevo-kbd/control.sock"
 DEVICE_NAME = "Clevo/Hasee Fn Hotkeys"
 
-UI_MIN, UI_MAX = 0, 9          # 0 最暗, 9 最亮
-HW_OFF = 10                    # 硬件关闭值
+UI_MIN, UI_MAX = 0, 9
+HW_OFF = 10
 
 DEBOUNCE_MS = 40
 ACCEL_WINDOW_MS = 1200
 ACCEL_MAX_STEP = 9
 
-IDLE_TIMEOUT_S = 5.0           # 空闲多久开始变暗
-FADE_INTERVAL_S = 0.12         # 渐暗每步间隔
-FADE_FLOOR = 0                 # 渐暗最低到 0
+# 默认配置
+DEFAULTS = {
+    "level": "5",
+    "idle_dim": "1",
+    "idle_timeout_s": "8",
+    "fade_ms": "100",
+}
 
 DEFAULT_MAP = {
-    230: "dim",       # Fn + "-"  变暗
-    228: "brighten",  # Fn + "+"  变亮
-    149: "toggle",    # Fn + "*"  开关
-    229: "noop",      # Fn + "/"  未定义
+    230: "dim",
+    228: "brighten",
+    149: "toggle",
+    229: "noop",
 }
 
 
 def log(msg):
     print(msg, flush=True)
+
+
+# ---------------- SQLite 配置 ----------------
+class Config:
+    def __init__(self, path=CONFIG_DB):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        self.conn = sqlite3.connect(path, check_same_thread=False)
+        self.lock = threading.Lock()
+        self.conn.execute(
+            "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+        )
+        self.conn.commit()
+        for k, v in DEFAULTS.items():
+            self.conn.execute(
+                "INSERT OR IGNORE INTO settings(key, value) VALUES(?, ?)", (k, v)
+            )
+        self.conn.commit()
+
+    def get(self, key, cast=str):
+        with self.lock:
+            row = self.conn.execute(
+                "SELECT value FROM settings WHERE key=?", (key,)
+            ).fetchone()
+        raw = row[0] if row else DEFAULTS.get(key)
+        try:
+            return cast(raw)
+        except Exception:
+            return cast(DEFAULTS.get(key))
+
+    def set(self, key, value):
+        with self.lock:
+            self.conn.execute(
+                "INSERT INTO settings(key, value) VALUES(?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (key, str(value)),
+            )
+            self.conn.commit()
+
+    def reset(self):
+        with self.lock:
+            for k, v in DEFAULTS.items():
+                self.conn.execute(
+                    "INSERT INTO settings(key, value) VALUES(?, ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (k, v),
+                )
+            self.conn.commit()
+        log("配置已恢复默认")
 
 
 # ---------------- ACPI ----------------
@@ -69,48 +122,29 @@ def enable_hotkeys():
         return False
 
 
-def hw_write(hw_level):
-    """写硬件亮度: 0..9 或 10(关闭)"""
+def hw_write(hw_level, quiet=False):
     hw_level = max(0, min(HW_OFF, hw_level))
     args = (0x0D << 28) | ((hw_level & 0x0F) << 12)
     try:
         ret = _write_call("\\_SB.WMI.SCMD 0x00 0x67 0x%08x" % args)
-        log("hw=%d (args=0x%08x) ret=%s" % (hw_level, args, ret))
+        if not quiet:
+            log("hw=%d ret=%s" % (hw_level, ret))
         return True
     except Exception as e:
         log("ACPI 写入失败: %s" % e)
         return False
 
 
-def apply_ui_level(ui_level, on=True):
-    """UI 亮度 -> 硬件"""
+def apply_ui_level(ui_level, on=True, quiet=False):
     if not on:
-        return hw_write(HW_OFF)
-    hw = (UI_MAX - ui_level)
-    return hw_write(hw)
-
-
-# ---------------- 状态持久化 ----------------
-def load_int(path, default):
-    try:
-        return int(open(path).read().strip())
-    except Exception:
-        return default
-
-
-def save_int(path, value):
-    try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w") as f:
-            f.write(str(value))
-    except Exception as e:
-        log("保存 %s 失败: %s" % (path, e))
+        return hw_write(HW_OFF, quiet)
+    return hw_write(UI_MAX - ui_level, quiet)
 
 
 def load_map():
     m = dict(DEFAULT_MAP)
     try:
-        with open(CONFIG_FILE) as f:
+        with open(MAPPING_FILE) as f:
             cfg = json.load(f)
         for k, v in cfg.items():
             try:
@@ -128,7 +162,6 @@ def load_map():
 EV_KEY = 1
 EVENT_FMT = "llHHi"
 EVENT_SIZE = struct.calcsize(EVENT_FMT)
-
 ACTIVITY_HINTS = ("keyboard", "Touchpad", "Mouse", "ELAN", "uu-remote")
 
 
@@ -164,19 +197,26 @@ def find_activity_devices():
     return devs
 
 
-# ---------------- 主逻辑 ----------------
+# ---------------- 守护进程 ----------------
 class Daemon:
     def __init__(self):
-        self.ui_level = load_int(STATE_FILE, 5)
+        self.cfg = Config()
+        self.ui_level = self.cfg.get("level", int)
         if not (UI_MIN <= self.ui_level <= UI_MAX):
             self.ui_level = 5
-        self.on = True
-        self.idle_dim = bool(load_int(IDLE_FILE, 0))
+        self.idle_dim = bool(self.cfg.get("idle_dim", int))
+        self.idle_timeout = max(1, self.cfg.get("idle_timeout_s", int))
+        self.fade_ms = max(20, self.cfg.get("fade_ms", int))
+
         self.keymap = load_map()
-        self.saved_level = self.ui_level
+        self.on = True
+        self.saved_level = max(1, self.ui_level)
         self.last_activity = time.time()
         self.fading = False
         self.dimmed = False
+        self.waking = False
+        self.next_step = 0.0
+
         self.last_code = -1
         self.last_ts = 0.0
         self.last_action = None
@@ -184,17 +224,33 @@ class Daemon:
         self.accel = 0
         self.running = True
 
+    # ---- 状态 ----
+    def status(self):
+        return {
+            "ok": True,
+            "level": self.ui_level,
+            "on": self.on,
+            "idle_dim": self.idle_dim,
+            "idle_timeout_s": self.idle_timeout,
+            "fade_ms": self.fade_ms,
+        }
+
+    def _persist_level(self):
+        self.cfg.set("level", self.ui_level)
+
     # ---- 动作 ----
     def set_level(self, lv, save=True):
+        self.fading = False
         self.dimmed = False
+        self.waking = False
         lv = max(UI_MIN, min(UI_MAX, int(lv)))
         if apply_ui_level(lv, True):
             self.ui_level = lv
             self.on = True
+            self.saved_level = max(1, lv)
             if save:
-                save_int(STATE_FILE, lv)
-        return {"ok": True, "level": self.ui_level, "on": self.on,
-                "idle_dim": self.idle_dim}
+                self._persist_level()
+        return self.status()
 
     def brighten(self, step=1):
         return self.set_level(self.ui_level + step)
@@ -209,8 +265,7 @@ class Daemon:
         else:
             apply_ui_level(self.ui_level, True)
             self.on = True
-        return {"ok": True, "level": self.ui_level, "on": self.on,
-                "idle_dim": self.idle_dim}
+        return self.status()
 
     def turn_on(self):
         apply_ui_level(self.ui_level, True)
@@ -224,48 +279,93 @@ class Daemon:
 
     def set_idle_dim(self, enabled):
         self.idle_dim = bool(enabled)
-        save_int(IDLE_FILE, 1 if self.idle_dim else 0)
+        self.cfg.set("idle_dim", 1 if self.idle_dim else 0)
         log("省电模式: %s" % ("开启" if self.idle_dim else "关闭"))
         return self.status()
 
-    def status(self):
-        return {"ok": True, "level": self.ui_level, "on": self.on,
-                "idle_dim": self.idle_dim}
+    def set_config(self, key, value):
+        if key == "idle_timeout_s":
+            self.idle_timeout = max(1, min(600, int(value)))
+            self.cfg.set(key, self.idle_timeout)
+        elif key == "fade_ms":
+            self.fade_ms = max(20, min(2000, int(value)))
+            self.cfg.set(key, self.fade_ms)
+        elif key == "idle_dim":
+            self.idle_dim = bool(int(value))
+            self.cfg.set(key, 1 if self.idle_dim else 0)
+        else:
+            return {"ok": False, "error": "未知配置项: %s" % key}
+        log("配置更新: %s = %s" % (key, value))
+        return self.status()
 
+    def reset_config(self):
+        self.cfg.reset()
+        self.idle_timeout = self.cfg.get("idle_timeout_s", int)
+        self.fade_ms = self.cfg.get("fade_ms", int)
+        self.idle_dim = bool(self.cfg.get("idle_dim", int))
+        lv = self.cfg.get("level", int)
+        self.ui_level = lv if UI_MIN <= lv <= UI_MAX else 5
+        apply_ui_level(self.ui_level, True)
+        self.on = True
+        return self.status()
+
+    # ---- 活动 / 渐亮 ----
     def activity(self):
         self.last_activity = time.time()
         if self.fading or self.dimmed:
-            # 唤醒：立即恢复到原亮度
             self.fading = False
             self.dimmed = False
-            self.ui_level = self.saved_level
-            apply_ui_level(self.ui_level, True)
-            self.on = True
-            log("检测到输入，恢复到 level %d" % self.ui_level)
+            self.waking = True
+            self.next_step = 0.0
+            log("检测到输入，开始渐亮 -> level %d" % self.saved_level)
+        elif self.waking:
+            pass
 
-    # ---- 空闲渐暗 ----
-    def tick_idle(self):
+    # ---- 定时: 渐暗 / 渐亮 ----
+    def tick(self):
+        now = time.time()
+
+        # 渐亮（灭 -> 亮）
+        if self.waking:
+            if now < self.next_step:
+                return
+            self.next_step = now + self.fade_ms / 1000.0
+            if self.ui_level < self.saved_level:
+                self.ui_level += 1
+            apply_ui_level(self.ui_level, True, quiet=True)
+            if self.ui_level >= self.saved_level:
+                self.waking = False
+                self.on = True
+                self.ui_level = self.saved_level
+                log("渐亮完成 -> level %d" % self.ui_level)
+            return
+
+        # 渐暗（亮 -> 灭）
         if not self.idle_dim or not self.on:
             return
-        idle = time.time() - self.last_activity
-        if idle < IDLE_TIMEOUT_S:
+        idle = now - self.last_activity
+        if idle < self.idle_timeout:
             return
         if not self.fading:
             self.fading = True
             self.dimmed = True
-            self.saved_level = self.ui_level if self.ui_level > 0 else self.saved_level
+            self.saved_level = max(self.ui_level, 1)
+            self.next_step = now
             log("空闲 %.1fs，开始渐暗（记忆 level %d）" % (idle, self.saved_level))
-        if self.ui_level > FADE_FLOOR:
+        if now < self.next_step:
+            return
+        self.next_step = now + self.fade_ms / 1000.0
+        if self.ui_level > 0:
             self.ui_level -= 1
-            apply_ui_level(self.ui_level, True)
+            apply_ui_level(self.ui_level, True, quiet=True)
         else:
-            apply_ui_level(self.ui_level, False)
+            apply_ui_level(0, False, quiet=True)
             self.on = False
             self.fading = False
             self.dimmed = True
-            log("已渐暗至关闭（按任意键恢复）")
+            log("已熄灭（有输入将渐亮恢复）")
 
-    # ---- 按键处理 ----
+    # ---- 按键 ----
     def handle_action(self, action):
         if action == "noop":
             return
@@ -278,10 +378,10 @@ class Daemon:
             self.last_action, self.last_action_ts = action, now
             step = min(1 + self.accel * 2, ACCEL_MAX_STEP)
             if action == "brighten":
-                log("Fn+ 变亮 step=%d -> %d" % (step, min(UI_MAX, self.ui_level + step)))
+                log("Fn+ 变亮 step=%d" % step)
                 self.brighten(step)
             else:
-                log("Fn- 变暗 step=%d -> %d" % (step, max(UI_MIN, self.ui_level - step)))
+                log("Fn- 变暗 step=%d" % step)
                 self.dim(step)
         elif action == "toggle":
             log("Fn* 开关")
@@ -290,10 +390,6 @@ class Daemon:
             self.turn_on()
         elif action == "off":
             self.turn_off()
-        elif action == "idle_on":
-            self.set_idle_dim(True)
-        elif action == "idle_off":
-            self.set_idle_dim(False)
 
     # ---- socket ----
     def handle_client(self, conn):
@@ -315,6 +411,10 @@ class Daemon:
                 resp = self.turn_off()
             elif act == "idle_dim":
                 resp = self.set_idle_dim(bool(req.get("enabled", False)))
+            elif act == "set_config":
+                resp = self.set_config(str(req.get("key", "")), req.get("value", 0))
+            elif act == "reset_config":
+                resp = self.reset_config()
             elif act == "status":
                 resp = self.status()
             else:
@@ -336,7 +436,7 @@ class Daemon:
         srv.bind(SOCK_PATH)
         os.chmod(SOCK_PATH, 0o666)
         srv.listen(8)
-        srv.settimeout(0.5)
+        srv.settimeout(0.3)
         log("控制接口: %s" % SOCK_PATH)
         while self.running:
             try:
@@ -361,8 +461,8 @@ class Daemon:
             log("错误: /proc/acpi/call 不存在")
             sys.exit(1)
 
-        log("启动: level=%d on=%s idle_dim=%s map=%s"
-            % (self.ui_level, self.on, self.idle_dim, self.keymap))
+        log("启动: level=%d idle_dim=%s timeout=%ss fade=%sms"
+            % (self.ui_level, self.idle_dim, self.idle_timeout, self.fade_ms))
 
         enable_hotkeys()
         apply_ui_level(self.ui_level, True)
@@ -410,7 +510,7 @@ class Daemon:
 
         while self.running:
             try:
-                ready, _, _ = select.select(list(fds.keys()), [], [], 0.2)
+                ready, _, _ = select.select(list(fds.keys()), [], [], 0.05)
             except InterruptedError:
                 continue
             except OSError:
@@ -428,14 +528,10 @@ class Daemon:
                     continue
                 for off in range(0, len(data) - EVENT_SIZE + 1, EVENT_SIZE):
                     _s, _u, etype, code, value = struct.unpack_from(EVENT_FMT, data, off)
-
                     if kind == "activity":
-                        # EV_KEY(1)/EV_REL(2)/EV_ABS(3) 且 value 非零都算活动
                         if etype in (1, 2, 3) and value != 0:
                             self.activity()
                         continue
-
-                    # Clevo 热键: 只处理按下
                     if etype != EV_KEY or value != 1:
                         continue
                     now = time.time()
@@ -449,7 +545,7 @@ class Daemon:
                         continue
                     self.handle_action(action)
 
-            self.tick_idle()
+            self.tick()
 
         for fd in fds:
             try:

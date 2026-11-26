@@ -31,6 +31,9 @@ unsafe extern "C" {
 
     fn gtk_button_new_with_label(text: *const c_char) -> *mut c_void;
     fn gtk_check_button_new_with_label(text: *const c_char) -> *mut c_void;
+    fn gtk_spin_button_new_with_range(min: c_double, max: c_double, step: c_double) -> *mut c_void;
+    fn gtk_spin_button_get_value_as_int(spin: *mut c_void) -> c_int;
+    fn gtk_spin_button_set_value(spin: *mut c_void, value: c_double);
     fn gtk_toggle_button_get_active(b: *mut c_void) -> c_int;
     fn gtk_toggle_button_set_active(b: *mut c_void, active: c_int);
 
@@ -63,6 +66,7 @@ struct Status {
     level: i32,
     on: bool,
     idle_dim: bool,
+    timeout: i32,
 }
 
 fn parse_status(resp: &str) -> Status {
@@ -80,6 +84,7 @@ fn parse_status(resp: &str) -> Status {
         level: get_i(resp, "level").unwrap_or(-1),
         on: get_b(resp, "on"),
         idle_dim: get_b(resp, "idle_dim"),
+        timeout: get_i(resp, "idle_timeout_s").unwrap_or(8),
     }
 }
 
@@ -95,6 +100,7 @@ fn send(req: &str) -> Option<Status> {
 static mut SLIDER: *mut c_void = ptr::null_mut();
 static mut LABEL: *mut c_void = ptr::null_mut();
 static mut CHECK: *mut c_void = ptr::null_mut();
+static mut SPIN: *mut c_void = ptr::null_mut();
 static mut UPDATING: bool = false;
 
 unsafe fn set_label(text: &str) {
@@ -161,6 +167,33 @@ unsafe extern "C" fn on_idle_toggle(btn: *mut c_void, _d: *mut c_void) {
     }
 }
 
+unsafe extern "C" fn on_timeout_changed(spin: *mut c_void, _d: *mut c_void) {
+    if UPDATING {
+        return;
+    }
+    let v = gtk_spin_button_get_value_as_int(spin);
+    if let Some(st) = send(&format!("{{\"action\":\"set_config\",\"key\":\"idle_timeout_s\",\"value\":{v}}}")) {
+        set_label(&status_text(&st));
+    }
+}
+
+unsafe extern "C" fn on_reset(_b: *mut c_void, _d: *mut c_void) {
+    if let Some(st) = send("{\"action\":\"reset_config\"}") {
+        UPDATING = true;
+        if !SLIDER.is_null() {
+            gtk_range_set_value(SLIDER, st.level as f64);
+        }
+        if !CHECK.is_null() {
+            gtk_toggle_button_set_active(CHECK, if st.idle_dim { 1 } else { 0 });
+        }
+        if !SPIN.is_null() {
+            gtk_spin_button_set_value(SPIN, st.timeout as f64);
+        }
+        UPDATING = false;
+        set_label(&status_text(&st));
+    }
+}
+
 // 定时同步：读取守护进程状态刷新 UI（实现与 Fn 键同步）
 unsafe extern "C" fn poll_status(_d: *mut c_void) -> c_int {
     if let Some(st) = send("{\"action\":\"status\"}") {
@@ -170,6 +203,9 @@ unsafe extern "C" fn poll_status(_d: *mut c_void) -> c_int {
         }
         if !CHECK.is_null() {
             gtk_toggle_button_set_active(CHECK, if st.idle_dim { 1 } else { 0 });
+        }
+        if !SPIN.is_null() && st.timeout > 0 {
+            gtk_spin_button_set_value(SPIN, st.timeout as f64);
         }
         set_label(&status_text(&st));
         UPDATING = false;
@@ -251,13 +287,31 @@ fn main() {
         g_signal_connect_data(chk, b"toggled\0".as_ptr() as *const c_char, Some(on_idle_toggle), ptr::null_mut(), ptr::null_mut(), 0);
         gtk_box_pack_start(vbox, chk, 0, 0, 8);
 
+        // 省电超时设置
+        let row3 = gtk_box_new(ORIENT_H, 8);
+        let lab = cstr("空闲超时(秒):");
+        let l3 = gtk_label_new(lab.as_ptr());
+        gtk_box_pack_start(row3, l3, 0, 0, 4);
+        let spin = gtk_spin_button_new_with_range(1.0, 600.0, 1.0);
+        SPIN = spin;
+        if let Some(st) = send("{\"action\":\"status\"}") {
+            UPDATING = true;
+            gtk_spin_button_set_value(spin, st.timeout as f64);
+            UPDATING = false;
+        }
+        g_signal_connect_data(spin, b"value-changed\0".as_ptr() as *const c_char, Some(on_timeout_changed), ptr::null_mut(), ptr::null_mut(), 0);
+        gtk_box_pack_start(row3, spin, 0, 0, 4);
+        gtk_box_pack_start(vbox, row3, 0, 0, 4);
+
+        add_button(vbox, "恢复默认设置", on_reset);
+
         add_label(vbox, "Fn 键：- 变暗   + 变亮   * 开关");
 
         gtk_container_add(win, vbox);
         gtk_widget_show_all(win);
 
         // 每 700ms 同步一次状态
-        g_timeout_add(700, Some(poll_status), ptr::null_mut());
+        g_timeout_add(150, Some(poll_status), ptr::null_mut());
 
         gtk_main();
     }
