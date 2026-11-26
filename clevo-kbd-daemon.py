@@ -176,6 +176,7 @@ class Daemon:
         self.saved_level = self.ui_level
         self.last_activity = time.time()
         self.fading = False
+        self.dimmed = False
         self.last_code = -1
         self.last_ts = 0.0
         self.last_action = None
@@ -185,6 +186,7 @@ class Daemon:
 
     # ---- 动作 ----
     def set_level(self, lv, save=True):
+        self.dimmed = False
         lv = max(UI_MIN, min(UI_MAX, int(lv)))
         if apply_ui_level(lv, True):
             self.ui_level = lv
@@ -232,9 +234,10 @@ class Daemon:
 
     def activity(self):
         self.last_activity = time.time()
-        if self.fading:
+        if self.fading or self.dimmed:
             # 唤醒：立即恢复到原亮度
             self.fading = False
+            self.dimmed = False
             self.ui_level = self.saved_level
             apply_ui_level(self.ui_level, True)
             self.on = True
@@ -249,8 +252,9 @@ class Daemon:
             return
         if not self.fading:
             self.fading = True
-            self.saved_level = self.ui_level
-            log("空闲 %.1fs，开始渐暗" % idle)
+            self.dimmed = True
+            self.saved_level = self.ui_level if self.ui_level > 0 else self.saved_level
+            log("空闲 %.1fs，开始渐暗（记忆 level %d）" % (idle, self.saved_level))
         if self.ui_level > FADE_FLOOR:
             self.ui_level -= 1
             apply_ui_level(self.ui_level, True)
@@ -258,7 +262,8 @@ class Daemon:
             apply_ui_level(self.ui_level, False)
             self.on = False
             self.fading = False
-            log("已渐暗至关闭")
+            self.dimmed = True
+            log("已渐暗至关闭（按任意键恢复）")
 
     # ---- 按键处理 ----
     def handle_action(self, action):
