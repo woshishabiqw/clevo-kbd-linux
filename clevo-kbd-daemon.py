@@ -1,16 +1,26 @@
 #!/usr/bin/env python3
 """
-clevo-kbd-daemon - 监听 Fn 热键输入设备，用 /proc/acpi/call 控制键盘背光
+clevo-kbd-daemon - 监听 Fn 热键输入设备，通过 /proc/acpi/call 控制键盘背光
 
-为什么用守护进程而不是内核模块直接调 ACPI：
-  本机型上内核态 acpi_evaluate_object 调用 SCMD(0x67) 不生效，
-  而用户态写 /proc/acpi/call 有效（已实测）。所以由 root 守护进程做控制。
+架构:
+  Fn 键 → clevo_wmi_keys.ko（翻译成 Linux 按键）→ 本守护进程 → /proc/acpi/call → EC
 
-用法（由 systemd 以 root 启动）:
-  clevo-kbd-daemon.py
+为什么由用户态守护进程写 ACPI：
+  本机型内核态 acpi_evaluate_object 调用 SCMD(0x67) 不生效，
+  用户态写 /proc/acpi/call 有效（已实测）。
+
+配置文件 /etc/clevo-kbd/mapping.json（可选）:
+  {
+    "230": "brighten",   # KEY_KBDILLUMUP
+    "229": "dim",        # KEY_KBDILLUMDOWN
+    "228": "toggle",     # KEY_KBDILLUMTOGGLE
+    "149": "toggle"      # KEY_PROG2 (0x9F)
+  }
+  可用动作: brighten / dim / toggle / on / off / noop
 """
 import os
 import sys
+import json
 import struct
 import glob
 import time
@@ -18,9 +28,20 @@ import signal
 
 ACPI_CALL = "/proc/acpi/call"
 STATE_FILE = "/var/lib/clevo-kbd/level"
+CONFIG_FILE = "/etc/clevo-kbd/mapping.json"
 DEVICE_NAME = "Clevo/Hasee Fn Hotkeys"
 
 LEVEL_MIN, LEVEL_MAX, LEVEL_OFF = 0, 9, 10
+
+# 默认映射（Linux keycode -> 动作）
+DEFAULT_MAP = {
+    230: "brighten",   # KEY_KBDILLUMUP
+    229: "dim",        # KEY_KBDILLUMDOWN
+    228: "toggle",     # KEY_KBDILLUMTOGGLE
+    149: "toggle",     # KEY_PROG2
+}
+
+DEBOUNCE_MS = 300
 
 
 def log(msg):
@@ -40,15 +61,10 @@ def acpi_scmd(args):
 
 
 def enable_hotkeys():
-    """打开 HKDR 热键上报开关。
-
-    注意：必须由用户态写入 /proc/acpi/call 才生效。
-    内核态 acpi_evaluate_object 在本机型上无效，所以驱动不做这件事。
-    HKDR 是易失的 Name，重启/休眠恢复后需要重新打开。
-    """
+    """打开 HKDR 热键上报开关（易失，必须用户态写才生效）"""
     try:
         ret = _write_call("\\_SB.WMI.SCMD 0x00 0x46 0x00")
-        log("已打开 Fn 热键上报 (HKDR=1) ret=%s" % ret)
+        log("已打开 Fn 热键上报 (HKDR) ret=%s" % ret)
         return True
     except Exception as e:
         log("打开 HKDR 失败: %s" % e)
@@ -87,30 +103,41 @@ def save_level(level):
         log("保存状态失败: %s" % e)
 
 
+def load_map():
+    m = dict(DEFAULT_MAP)
+    try:
+        with open(CONFIG_FILE) as f:
+            cfg = json.load(f)
+        for k, v in cfg.items():
+            try:
+                m[int(k)] = str(v)
+            except Exception:
+                pass
+        log("已加载映射配置: %s" % CONFIG_FILE)
+    except FileNotFoundError:
+        pass
+    except Exception as e:
+        log("读取映射配置失败(%s)，使用默认" % e)
+    return m
+
+
 # ---------- 设备 ----------
 def find_event_device():
-    """按名字查找 input 设备，返回 /dev/input/eventN"""
-    for name_path in glob.glob("/sys/class/input/input*/name"):
+    for ev in glob.glob("/sys/class/input/event*"):
         try:
+            name_path = os.path.join(ev, "device", "name")
             if open(name_path).read().strip() != DEVICE_NAME:
                 continue
         except Exception:
             continue
-        base = os.path.dirname(name_path)
-        for ev in glob.glob(os.path.join(base, "event*")):
-            dev = "/dev/input/" + os.path.basename(ev)
-            if os.path.exists(dev):
-                return dev
+        dev = "/dev/input/" + os.path.basename(ev)
+        if os.path.exists(dev):
+            return dev
     return None
 
 
-# Linux key codes (input-event-codes.h)
-KEY_KBDILLUMTOGGLE = 228
-KEY_KBDILLUMDOWN = 229
-KEY_KBDILLUMUP = 230
-
 EV_KEY = 1
-EVENT_FMT = "llHHi"          # 64-bit: timeval=2*long, type, code, value
+EVENT_FMT = "llHHi"
 EVENT_SIZE = struct.calcsize(EVENT_FMT)
 
 
@@ -119,16 +146,16 @@ def main():
         log("需要 root 运行")
         sys.exit(1)
     if not os.path.exists(ACPI_CALL):
-        log("错误: /proc/acpi/call 不存在（acpi_call 模块未加载）")
+        log("错误: /proc/acpi/call 不存在")
         sys.exit(1)
 
     level = load_level()
     if level in (LEVEL_MIN, LEVEL_MAX):
         level = 3
     was_on = True
-    log("clevo-kbd-daemon 启动，当前记忆亮度 %d" % level)
+    keymap = load_map()
+    log("clevo-kbd-daemon 启动，记忆亮度 %d，映射 %s" % (level, keymap))
 
-    # 关键：先打开热键上报开关（易失，重启后必须重开）
     enable_hotkeys()
     set_backlight(level)
     save_level(level)
@@ -141,7 +168,6 @@ def main():
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
 
-    # 等待设备出现（模块可能稍后才加载）
     dev = None
     for _ in range(60):
         dev = find_event_device()
@@ -153,7 +179,6 @@ def main():
         sys.exit(1)
     log("监听设备: %s" % dev)
 
-    # 后台线程：每 60 秒重新确认 HKDR（休眠恢复后自愈）
     import threading
 
     def hkdr_watchdog():
@@ -165,6 +190,9 @@ def main():
     threading.Thread(target=hkdr_watchdog, daemon=True).start()
 
     fd = os.open(dev, os.O_RDONLY)
+    last_code = -1
+    last_ts = 0.0
+
     try:
         while running["v"]:
             try:
@@ -184,39 +212,66 @@ def main():
 
             if len(data) < EVENT_SIZE:
                 continue
-            _sec, _usec, etype, code, value = struct.unpack(EVENT_FMT, data)
+            _s, _us, etype, code, value = struct.unpack(EVENT_FMT, data)
             if etype != EV_KEY or value != 1:
                 continue
 
-            if code == KEY_KBDILLUMUP:
+            now = time.time()
+            if code == last_code and (now - last_ts) * 1000 < DEBOUNCE_MS:
+                log("按键码 %d 重复触发，忽略" % code)
+                continue
+            last_code, last_ts = code, now
+
+            action = keymap.get(code)
+            if action is None:
+                log("按键码 %d 未配置动作，忽略" % code)
+                continue
+
+            if action == "noop":
+                log("按键码 %d -> noop" % code)
+
+            elif action == "brighten":
                 was_on = True
                 if level <= LEVEL_MIN:
-                    log("按键: 亮度+ (已是最亮 level 0)")
+                    log("动作 brighten：已是最亮 (level 0)")
                     continue
                 level -= 1
-                log("按键: 亮度+ -> level %d" % level)
+                log("动作 brighten -> level %d" % level)
                 if set_backlight(level):
                     save_level(level)
 
-            elif code == KEY_KBDILLUMDOWN:
+            elif action == "dim":
                 was_on = True
                 if level >= LEVEL_MAX:
-                    log("按键: 亮度- (已是最暗 level 9)")
+                    log("动作 dim：已是最暗 (level 9)")
                     continue
                 level += 1
-                log("按键: 亮度- -> level %d" % level)
+                log("动作 dim -> level %d" % level)
                 if set_backlight(level):
                     save_level(level)
 
-            elif code == KEY_KBDILLUMTOGGLE:
+            elif action == "toggle":
                 if was_on:
-                    log("按键: 开关 -> 关灯")
+                    log("动作 toggle -> 关灯")
                     if set_backlight(LEVEL_OFF):
                         was_on = False
                 else:
-                    log("按键: 开关 -> 开灯 level %d" % level)
+                    log("动作 toggle -> 开灯 level %d" % level)
                     if set_backlight(level):
                         was_on = True
+
+            elif action == "on":
+                log("动作 on -> level %d" % level)
+                if set_backlight(level):
+                    was_on = True
+
+            elif action == "off":
+                log("动作 off -> 关灯")
+                if set_backlight(LEVEL_OFF):
+                    was_on = False
+
+            else:
+                log("未知动作 '%s'（按键码 %d）" % (action, code))
     finally:
         os.close(fd)
         log("clevo-kbd-daemon 已停止")

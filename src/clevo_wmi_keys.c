@@ -36,7 +36,7 @@ static const struct {
 	{ 0x81, KEY_KBDILLUMUP,      "KbdLight Up" },
 	{ 0x83, KEY_KBDILLUMDOWN,    "KbdLight Down" },
 	{ 0x82, KEY_KBDILLUMTOGGLE,  "KbdLight Toggle" },
-	{ 0x9F, KEY_KBDILLUMTOGGLE,  "KbdLight Toggle2" },
+	{ 0x9F, KEY_PROG2,            "KbdLight Extra(0x9F)" },
 	{ 0x74, KEY_VOLUMEDOWN,      "Volume Down" },
 	{ 0x75, KEY_VOLUMEUP,        "Volume Up" },
 	{ 0x7B, KEY_MUTE,            "Mute" },
