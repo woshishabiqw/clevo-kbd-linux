@@ -48,7 +48,7 @@ DEFAULT_MAP = {
     229: "noop",       # Fn + "/"  未定义
 }
 
-DEBOUNCE_MS = 300
+DEBOUNCE_MS = 40
 
 
 def log(msg):

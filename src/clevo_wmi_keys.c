@@ -60,7 +60,7 @@ static struct input_dev *clevo_input;
 static DEFINE_MUTEX(evnt_lock);
 static int ready;
 
-/* 去抖: EC 对一次按键会连发多次 notify，同一键码 300ms 内只处理一次 */
+/* 去抖: EC 对一次按键会连发多次 notify，同一键码 60ms 内只处理一次 */
 static u32 last_code;
 static unsigned long last_jiffies;
 
@@ -102,7 +102,7 @@ static void evnt_work_fn(struct work_struct *work)
 	}
 
 	/* 同一键码 300ms 内重复触发视为同一次按键 */
-	if (evnt == last_code && time_before(jiffies, last_jiffies + msecs_to_jiffies(300))) {
+	if (evnt == last_code && time_before(jiffies, last_jiffies + msecs_to_jiffies(60))) {
 		pr_debug(DRV_NAME ": KEY 0x%04x repeated, ignored\n", evnt);
 		mutex_unlock(&evnt_lock);
 		return;
