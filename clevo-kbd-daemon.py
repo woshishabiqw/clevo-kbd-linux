@@ -49,6 +49,9 @@ DEFAULT_MAP = {
 }
 
 DEBOUNCE_MS = 40
+# 连按加速: 同一方向 1.2 秒内连续触发时，每次多跳若干档
+ACCEL_WINDOW_MS = 1200
+ACCEL_MAX_STEP = 9
 
 
 def log(msg):
@@ -289,6 +292,9 @@ def main():
     fd = os.open(dev, os.O_RDONLY)
     last_code = -1
     last_ts = 0.0
+    last_action = None
+    last_action_ts = 0.0
+    accel_burst = 0
 
     try:
         while running["v"]:
@@ -332,22 +338,38 @@ def main():
 
             elif action == "brighten":
                 was_on = True
+                now2 = time.time()
+                if action == last_action and (now2 - last_action_ts) * 1000 < ACCEL_WINDOW_MS:
+                    accel_burst += 1
+                else:
+                    accel_burst = 0
+                last_action, last_action_ts = action, now2
+                step = min(1 + accel_burst * 2, ACCEL_MAX_STEP)
+
                 if level <= LEVEL_MIN:
                     log("动作 brighten：已是最亮 (level 0)")
                     continue
-                level -= 1
-                log("动作 brighten -> level %d" % level)
+                level = max(LEVEL_MIN, level - step)
+                log("动作 brighten -> level %d (step %d)" % (level, step))
                 if set_backlight(level):
                     state[0] = level
                     save_level(level)
 
             elif action == "dim":
                 was_on = True
+                now2 = time.time()
+                if action == last_action and (now2 - last_action_ts) * 1000 < ACCEL_WINDOW_MS:
+                    accel_burst += 1
+                else:
+                    accel_burst = 0
+                last_action, last_action_ts = action, now2
+                step = min(1 + accel_burst * 2, ACCEL_MAX_STEP)
+
                 if level >= LEVEL_MAX:
                     log("动作 dim：已是最暗 (level 9)")
                     continue
-                level += 1
-                log("动作 dim -> level %d" % level)
+                level = min(LEVEL_MAX, level + step)
+                log("动作 dim -> level %d (step %d)" % (level, step))
                 if set_backlight(level):
                     state[0] = level
                     save_level(level)
