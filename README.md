@@ -95,6 +95,17 @@ cd .. && sudo cp *.ko /usr/local/lib/clevo-kbd/ 2>/dev/null || true
 sudo bash setup_autostart.sh
 ```
 
+## 键位映射（实测）
+
+| 物理键 | 驱动码 | Linux keycode | 动作 |
+|---|---|---|---|
+| Fn + `-` | 0x81 | KEY_KBDILLUMUP (230) | 逐渐变暗 |
+| Fn + `+` | 0x82 | KEY_KBDILLUMTOGGLE (228) | 逐渐变亮 |
+| Fn + `*` | 0x9F | KEY_PROG2 (149) | 开关灯 |
+| Fn + `/` | 0x83 | KEY_KBDILLUMDOWN (229) | 未定义（noop） |
+
+可在 `/etc/clevo-kbd/mapping.json` 里改：`brighten` / `dim` / `toggle` / `on` / `off` / `noop`。
+
 ## 使用
 
 ```bash

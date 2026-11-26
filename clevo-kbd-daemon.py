@@ -34,11 +34,16 @@ DEVICE_NAME = "Clevo/Hasee Fn Hotkeys"
 LEVEL_MIN, LEVEL_MAX, LEVEL_OFF = 0, 9, 10
 
 # 默认映射（Linux keycode -> 动作）
+# 按本机实体键校准（2026-11-26 实测）:
+#   Fn + "-"  -> 驱动码 0x81 -> KEY_KBDILLUMUP(230)   -> 逐渐变暗
+#   Fn + "+"  -> 驱动码 0x82 -> KEY_KBDILLUMTOGGLE(228) -> 逐渐变亮
+#   Fn + "*"  -> 驱动码 0x9F -> KEY_PROG2(149)        -> 开关
+#   Fn + "/"  -> 驱动码 0x83 -> KEY_KBDILLUMDOWN(229) -> 未定(默认 noop)
 DEFAULT_MAP = {
-    230: "brighten",   # KEY_KBDILLUMUP
-    229: "dim",        # KEY_KBDILLUMDOWN
-    228: "toggle",     # KEY_KBDILLUMTOGGLE
-    149: "toggle",     # KEY_PROG2
+    230: "dim",        # Fn + "-"  逐渐变暗
+    228: "brighten",   # Fn + "+"  逐渐变亮
+    149: "toggle",     # Fn + "*"  开关
+    229: "noop",       # Fn + "/"  未定义
 }
 
 DEBOUNCE_MS = 300
