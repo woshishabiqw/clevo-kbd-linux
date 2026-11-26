@@ -39,6 +39,22 @@ def acpi_scmd(args):
     return _write_call("\\_SB.WMI.SCMD 0x00 0x67 0x%08x" % args)
 
 
+def enable_hotkeys():
+    """打开 HKDR 热键上报开关。
+
+    注意：必须由用户态写入 /proc/acpi/call 才生效。
+    内核态 acpi_evaluate_object 在本机型上无效，所以驱动不做这件事。
+    HKDR 是易失的 Name，重启/休眠恢复后需要重新打开。
+    """
+    try:
+        ret = _write_call("\\_SB.WMI.SCMD 0x00 0x46 0x00")
+        log("已打开 Fn 热键上报 (HKDR=1) ret=%s" % ret)
+        return True
+    except Exception as e:
+        log("打开 HKDR 失败: %s" % e)
+        return False
+
+
 def set_backlight(level):
     level = max(LEVEL_MIN, min(LEVEL_OFF, level))
     args = (0x0D << 28) | ((level & 0x0F) << 12)
@@ -109,6 +125,9 @@ def main():
     level = load_level()
     was_on = True
     log("clevo-kbd-daemon 启动，当前记忆亮度 %d" % level)
+
+    # 关键：先打开热键上报开关（易失，重启后必须重开）
+    enable_hotkeys()
     set_backlight(level)
     save_level(level)
 
@@ -131,6 +150,17 @@ def main():
         log("未找到输入设备 '%s'，退出" % DEVICE_NAME)
         sys.exit(1)
     log("监听设备: %s" % dev)
+
+    # 后台线程：每 60 秒重新确认 HKDR（休眠恢复后自愈）
+    import threading
+
+    def hkdr_watchdog():
+        while running["v"]:
+            time.sleep(60)
+            if running["v"]:
+                enable_hotkeys()
+
+    threading.Thread(target=hkdr_watchdog, daemon=True).start()
 
     fd = os.open(dev, os.O_RDONLY)
     try:

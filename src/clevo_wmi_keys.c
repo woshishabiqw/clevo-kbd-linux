@@ -6,6 +6,9 @@
  * 键盘背光调节交给用户态守护进程 clevo-kbd-daemon
  * （内核态直接调 ACPI 在本机型上不生效，用户态 /proc/acpi/call 有效）。
  *
+ * 注意: HKDR 热键上报开关必须由用户态 acpi_call 打开（内核态调用无效），
+ *       由 clevo-kbd-daemon 负责，本驱动不再尝试。
+ *
  * 机制:
  *   Fn 键 -> EC _Q50 -> NEVT(code) -> WMI.EVNT=code + Notify(WMI,0xD0)
  */
@@ -116,24 +119,6 @@ static const struct wmi_device_id clevo_wmi_id_table[] = {
 	{ }
 };
 
-static void enable_hotkeys(void)
-{
-	union acpi_object args[3] = {
-		{ .type = ACPI_TYPE_INTEGER, .integer.value = 0 },
-		{ .type = ACPI_TYPE_INTEGER, .integer.value = 0x46 },
-		{ .type = ACPI_TYPE_INTEGER, .integer.value = 0 },
-	};
-	struct acpi_object_list in = { 3, args };
-	struct acpi_buffer out = { ACPI_ALLOCATE_BUFFER, NULL };
-	acpi_status status = acpi_evaluate_object(NULL, "\\_SB.WMI.SCMD", &in, &out);
-
-	if (ACPI_SUCCESS(status)) {
-		pr_info(DRV_NAME ": Fn hotkeys enabled (SCMD 0x46)\n");
-		kfree(out.pointer);
-	} else {
-		pr_err(DRV_NAME ": SCMD(0x46) failed: %s\n", acpi_format_exception(status));
-	}
-}
 
 static int clevo_wmi_probe(struct wmi_device *wdev, const void *context)
 {
@@ -167,8 +152,6 @@ static int __init clevo_keys_init(void)
 		input_free_device(clevo_input);
 		return ret;
 	}
-
-	enable_hotkeys();
 
 	ret = wmi_driver_register(&clevo_wmi_driver);
 	if (ret) {
