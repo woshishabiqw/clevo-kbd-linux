@@ -327,9 +327,9 @@ class Daemon:
         zone_codes = {1: 0xF0, 2: 0xF1, 3: 0xF2, 4: 0xF3, 8: 0xF6}
         zc = zone_codes.get(int(zone), 0xF0)
 
-        r_scaled = int(r * 200 / 255)
-        # 实测修正: G/B 字节顺序与固件相反（黄色曾显示为粉色）
-        args = (zc << 24) | (r_scaled << 16) | (b << 8) | g
+        # 实测标定结果（2026-11-26）: 固件通道顺序为 B, R, G
+        #   bits16-23 = Blue, bits8-15 = Red, bits0-7 = Green
+        args = (zc << 24) | (b << 16) | (r << 8) | g
         try:
             ret = _write_call("\\_SB.WMI.SCMD 0x00 0x67 0x%08x" % args)
             log("color zone=0x%02x RGB(%d,%d,%d)->R%d args=0x%08x ret=%s"
