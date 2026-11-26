@@ -1,78 +1,77 @@
 #!/usr/bin/env python3
 """
-键盘背光控制 - 最终版
+kbdctl - Clevo 键盘背光命令行工具（免 root，通过守护进程 socket）
+
+亮度约定: 0 = 最暗, 9 = 最亮
+
 用法:
-  sudo python3 kbdctl.py on          # 开灯(中等亮度 3)
-  sudo python3 kbdctl.py off         # 关灯
-  sudo python3 kbdctl.py level <0-9> # 设亮度(0=最亮, 9=最暗)
-  sudo python3 kbdctl.py up          # 亮一级
-  sudo python3 kbdctl.py down        # 暗一级
-  sudo python3 kbdctl.py status      # 查看状态
+  kbdctl status
+  kbdctl on | off
+  kbdctl level <0-9>
+  kbdctl up | down
+  kbdctl idle on | off          # 省电模式（空闲渐暗）
 """
-import os, sys
+import sys
+import json
+import socket
 
-ACPI_CALL = "/proc/acpi/call"
-STATE_FILE = "/tmp/kbdctl_level"
+SOCK = "/run/clevo-kbd/control.sock"
 
-def call(cmd):
-    with open(ACPI_CALL, "w") as f:
-        f.write(cmd)
-    with open(ACPI_CALL, "rb") as f:
-        return f.read().split(b"\0")[0].decode(errors="ignore").strip()
 
-def set_level(level, remember=True):
-    """level: 0-9 亮度, 10 = 关闭"""
-    args = (0x0D << 0x1C) | ((level & 0x0F) << 0x0C)
-    call(f"\\_SB.WMI.SCMD 0x00 0x67 0x{args:08x}")
-    if remember and level < 10:
-        open(STATE_FILE, "w").write(str(level))
-
-def get_level():
+def call(req):
     try:
-        return int(open(STATE_FILE).read().strip())
-    except:
-        return 3  # 默认中等
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(3)
+        s.connect(SOCK)
+        s.sendall(json.dumps(req).encode())
+        data = s.recv(2048).decode(errors="ignore").strip()
+        s.close()
+        return json.loads(data)
+    except Exception as e:
+        print("无法连接守护进程 (clevo-kbd-daemon): %s" % e)
+        sys.exit(1)
+
+
+def show(st):
+    if not st.get("ok"):
+        print("失败:", st.get("error", "未知错误"))
+        return
+    on = "开" if st.get("on") else "关"
+    idle = "开" if st.get("idle_dim") else "关"
+    print("状态: %s | 亮度 %s/9 | 省电模式 %s" % (on, st.get("level"), idle))
+
 
 def main():
-    if os.geteuid() != 0:
-        print("错误: 需要 sudo"); sys.exit(1)
-    if not os.path.exists(ACPI_CALL):
-        # 自动加载 acpi_call
-        ko = os.path.join(os.path.dirname(__file__), "acpi_call.ko")
-        if os.path.exists(ko):
-            os.system(f"insmod {ko} 2>/dev/null")
-        if not os.path.exists(ACPI_CALL):
-            print("错误: /proc/acpi/call 不可用"); sys.exit(1)
-
     if len(sys.argv) < 2:
-        print(__doc__); return
+        print(__doc__)
+        return
     cmd = sys.argv[1]
 
-    if cmd == "on":
-        set_level(get_level() if get_level() < 10 else 3)
-        print(f"键盘灯已开，亮度 {get_level()}/9")
+    if cmd == "status":
+        show(call({"action": "status"}))
+    elif cmd == "on":
+        show(call({"action": "on"}))
     elif cmd == "off":
-        set_level(10, remember=False)
-        print("键盘灯已关闭")
+        show(call({"action": "off"}))
     elif cmd == "level":
-        lv = int(sys.argv[2])
-        if not 0 <= lv <= 9:
-            print("亮度范围 0-9"); return
-        set_level(lv)
-        print(f"键盘灯亮度设为 {lv}/9")
+        if len(sys.argv) < 3:
+            print("用法: kbdctl level <0-9>")
+            return
+        show(call({"action": "set_level", "level": int(sys.argv[2])}))
     elif cmd == "up":
-        lv = max(0, get_level() - 1)  # 0=最亮，所以 up 是减数值
-        set_level(lv)
-        print(f"亮度 {lv}/9（更亮）")
+        show(call({"action": "brighten"}))
     elif cmd == "down":
-        lv = min(9, get_level() + 1)
-        set_level(lv)
-        print(f"亮度 {lv}/9（更暗）")
-    elif cmd == "status":
-        print(f"记忆亮度: {get_level()}/9")
-        print("提示: 0=最亮, 9=最暗, off=关闭")
+        show(call({"action": "dim"}))
+    elif cmd == "toggle":
+        show(call({"action": "toggle"}))
+    elif cmd == "idle":
+        if len(sys.argv) < 3 or sys.argv[2] not in ("on", "off"):
+            print("用法: kbdctl idle on|off")
+            return
+        show(call({"action": "idle_dim", "enabled": sys.argv[2] == "on"}))
     else:
         print(__doc__)
+
 
 if __name__ == "__main__":
     main()

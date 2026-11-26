@@ -1,5 +1,6 @@
 // Clevo 键盘背光控制面板 - Rust + GTK3 FFI + Unix socket
-// 通过 /run/clevo-kbd/control.sock 与守护进程通信，无需 root。
+// 通过 /run/clevo-kbd/control.sock 与守护进程通信，无需 root、免密启动。
+// 亮度约定: 0 = 最暗, 9 = 最亮（与 Fn 键同步）
 #![allow(unsafe_op_in_unsafe_fn)]
 
 use std::ffi::CString;
@@ -21,7 +22,6 @@ unsafe extern "C" {
     fn gtk_window_set_position(w: *mut c_void, pos: c_int);
     fn gtk_container_add(c: *mut c_void, w: *mut c_void);
     fn gtk_widget_show_all(w: *mut c_void);
-    fn gtk_widget_queue_draw(w: *mut c_void);
 
     fn gtk_box_new(orientation: c_int, spacing: c_int) -> *mut c_void;
     fn gtk_box_pack_start(b: *mut c_void, child: *mut c_void, expand: c_int, fill: c_int, pad: u32);
@@ -30,6 +30,9 @@ unsafe extern "C" {
     fn gtk_label_set_text(l: *mut c_void, text: *const c_char);
 
     fn gtk_button_new_with_label(text: *const c_char) -> *mut c_void;
+    fn gtk_check_button_new_with_label(text: *const c_char) -> *mut c_void;
+    fn gtk_toggle_button_get_active(b: *mut c_void) -> c_int;
+    fn gtk_toggle_button_set_active(b: *mut c_void, active: c_int);
 
     fn gtk_scale_new_with_range(orientation: c_int, min: c_double, max: c_double, step: c_double) -> *mut c_void;
     fn gtk_range_get_value(r: *mut c_void) -> c_double;
@@ -43,6 +46,9 @@ unsafe extern "C" {
         destroy_data: *mut c_void,
         flags: c_int,
     ) -> c_ulong;
+
+    // glib 定时器
+    fn g_timeout_add(interval: u32, func: Option<unsafe extern "C" fn(*mut c_void) -> c_int>, data: *mut c_void) -> u32;
 }
 
 const ORIENT_V: c_int = 1;
@@ -50,104 +56,128 @@ const ORIENT_H: c_int = 0;
 const WIN_POS_CENTER: c_int = 1;
 const WIN_TOPLEVEL: c_int = 0;
 
-// ---------- socket 调用 ----------
-fn sock_raw(req: &str) -> Result<String, String> {
-    let mut s = UnixStream::connect(SOCK).map_err(|e| format!("连接守护进程失败: {e}"))?;
-    s.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
+// ---------------- socket ----------------
+#[derive(Default, Clone)]
+struct Status {
+    ok: bool,
+    level: i32,
+    on: bool,
+    idle_dim: bool,
+}
+
+fn parse_status(resp: &str) -> Status {
+    fn get_i(s: &str, key: &str) -> Option<i32> {
+        s.split(&format!("\"{key}\":"))
+            .nth(1)
+            .and_then(|x| x.split(|c: char| c == ',' || c == '}').next())
+            .and_then(|x| x.trim().parse::<i32>().ok())
+    }
+    fn get_b(s: &str, key: &str) -> bool {
+        s.contains(&format!("\"{key}\":true")) || s.contains(&format!("\"{key}\": true"))
+    }
+    Status {
+        ok: get_b(resp, "ok"),
+        level: get_i(resp, "level").unwrap_or(-1),
+        on: get_b(resp, "on"),
+        idle_dim: get_b(resp, "idle_dim"),
+    }
+}
+
+fn send(req: &str) -> Option<Status> {
+    let mut s = UnixStream::connect(SOCK).ok()?;
+    s.write_all(req.as_bytes()).ok()?;
     let mut buf = [0u8; 1024];
-    let n = s.read(&mut buf).map_err(|e| e.to_string())?;
-    Ok(String::from_utf8_lossy(&buf[..n]).trim().to_string())
+    let n = s.read(&mut buf).ok()?;
+    Some(parse_status(&String::from_utf8_lossy(&buf[..n])))
 }
 
-fn call(action: &str, level: Option<i32>) -> Result<(i32, bool), String> {
-    let req = match level {
-        Some(l) => format!("{{\"action\":\"{action}\",\"level\":{l}}}"),
-        None => format!("{{\"action\":\"{action}\"}}"),
-    };
-    let resp = sock_raw(&req)?;
-    // 极简解析：取 level / on
-    let level_val = resp
-        .split("\"level\":")
-        .nth(1)
-        .and_then(|s| s.split(|c: char| c == ',' || c == '}').next())
-        .and_then(|s| s.trim().parse::<i32>().ok())
-        .unwrap_or(-1);
-    let on = resp.contains("\"on\":true") || resp.contains("\"on\": true");
-    if resp.contains("\"ok\":true") || resp.contains("\"ok\": true") {
-        Ok((level_val, on))
-    } else {
-        Err(resp)
-    }
-}
+// ---------------- 全局控件 ----------------
+static mut SLIDER: *mut c_void = ptr::null_mut();
+static mut LABEL: *mut c_void = ptr::null_mut();
+static mut CHECK: *mut c_void = ptr::null_mut();
+static mut UPDATING: bool = false;
 
-fn status_text(level: i32, on: bool) -> String {
-    if level < 0 {
-        return "无法读取状态".to_string();
-    }
-    if !on {
-        return format!("状态: 已关闭（记忆亮度 {level}/9）");
-    }
-    format!("状态: 开启，亮度 {level}/9 （0 最亮 → 9 最暗）")
-}
-
-// ---------- GTK 回调 ----------
-static mut STATUS_LABEL: *mut c_void = ptr::null_mut();
-
-unsafe fn set_status(text: &str) {
-    if !STATUS_LABEL.is_null() {
+unsafe fn set_label(text: &str) {
+    if !LABEL.is_null() {
         if let Ok(c) = CString::new(text) {
-            gtk_label_set_text(STATUS_LABEL, c.as_ptr());
+            gtk_label_set_text(LABEL, c.as_ptr());
         }
     }
 }
 
+fn status_text(st: &Status) -> String {
+    if !st.ok {
+        return "无法连接守护进程（服务未运行？）".to_string();
+    }
+    let state = if st.on { "开" } else { "关" };
+    let idle = if st.idle_dim { "省电模式:开" } else { "省电模式:关" };
+    format!("状态: {state} | 亮度 {}/9（{}） | {}", st.level,
+            if st.level == 0 { "最暗" } else if st.level == 9 { "最亮" } else { "中等" }, idle)
+}
+
+// ---------------- 回调 ----------------
 unsafe extern "C" fn on_destroy(_w: *mut c_void, _d: *mut c_void) {
     gtk_main_quit();
 }
 
 unsafe extern "C" fn on_scale(scale: *mut c_void, _d: *mut c_void) {
+    if UPDATING {
+        return;
+    }
     let v = gtk_range_get_value(scale) as i32;
-    match call("set_level", Some(v)) {
-        Ok((lv, on)) => set_status(&status_text(lv, on)),
-        Err(e) => set_status(&format!("设置失败: {e}")),
+    if let Some(st) = send(&format!("{{\"action\":\"set_level\",\"level\":{v}}}")) {
+        set_label(&status_text(&st));
     }
 }
 
 unsafe extern "C" fn on_on(_b: *mut c_void, _d: *mut c_void) {
-    match call("on", None) {
-        Ok((lv, on)) => set_status(&status_text(lv, on)),
-        Err(e) => set_status(&format!("失败: {e}")),
+    if let Some(st) = send("{\"action\":\"on\"}") {
+        set_label(&status_text(&st));
     }
 }
 
 unsafe extern "C" fn on_off(_b: *mut c_void, _d: *mut c_void) {
-    match call("off", None) {
-        Ok((lv, on)) => set_status(&status_text(lv, on)),
-        Err(e) => set_status(&format!("失败: {e}")),
+    if let Some(st) = send("{\"action\":\"off\"}") {
+        set_label(&status_text(&st));
     }
 }
 
 unsafe extern "C" fn on_up(_b: *mut c_void, _d: *mut c_void) {
-    match call("brighten", None) {
-        Ok((lv, on)) => set_status(&status_text(lv, on)),
-        Err(e) => set_status(&format!("失败: {e}")),
+    if let Some(st) = send("{\"action\":\"brighten\"}") {
+        set_label(&status_text(&st));
     }
 }
 
 unsafe extern "C" fn on_down(_b: *mut c_void, _d: *mut c_void) {
-    match call("dim", None) {
-        Ok((lv, on)) => set_status(&status_text(lv, on)),
-        Err(e) => set_status(&format!("失败: {e}")),
+    if let Some(st) = send("{\"action\":\"dim\"}") {
+        set_label(&status_text(&st));
     }
 }
 
-unsafe extern "C" fn on_refresh(_b: *mut c_void, _d: *mut c_void) {
-    match call("status", None) {
-        Ok((lv, on)) => set_status(&status_text(lv, on)),
-        Err(e) => set_status(&format!("刷新失败: {e}")),
+unsafe extern "C" fn on_idle_toggle(btn: *mut c_void, _d: *mut c_void) {
+    let enabled = gtk_toggle_button_get_active(btn) != 0;
+    if let Some(st) = send(&format!("{{\"action\":\"idle_dim\",\"enabled\":{enabled}}}")) {
+        set_label(&status_text(&st));
     }
 }
 
+// 定时同步：读取守护进程状态刷新 UI（实现与 Fn 键同步）
+unsafe extern "C" fn poll_status(_d: *mut c_void) -> c_int {
+    if let Some(st) = send("{\"action\":\"status\"}") {
+        UPDATING = true;
+        if !SLIDER.is_null() && st.level >= 0 {
+            gtk_range_set_value(SLIDER, st.level as f64);
+        }
+        if !CHECK.is_null() {
+            gtk_toggle_button_set_active(CHECK, if st.idle_dim { 1 } else { 0 });
+        }
+        set_label(&status_text(&st));
+        UPDATING = false;
+    }
+    1 // 继续轮询
+}
+
+// ---------------- 构建 UI ----------------
 fn cstr(s: &str) -> CString {
     CString::new(s).unwrap_or_default()
 }
@@ -159,11 +189,7 @@ unsafe fn add_label(b: *mut c_void, text: &str) -> *mut c_void {
     l
 }
 
-unsafe fn add_button(
-    b: *mut c_void,
-    text: &str,
-    cb: unsafe extern "C" fn(*mut c_void, *mut c_void),
-) -> *mut c_void {
+unsafe fn add_button(b: *mut c_void, text: &str, cb: unsafe extern "C" fn(*mut c_void, *mut c_void)) -> *mut c_void {
     let c = cstr(text);
     let btn = gtk_button_new_with_label(c.as_ptr());
     g_signal_connect_data(btn, b"clicked\0".as_ptr() as *const c_char, Some(cb), ptr::null_mut(), ptr::null_mut(), 0);
@@ -178,47 +204,31 @@ fn main() {
         let win = gtk_window_new(WIN_TOPLEVEL);
         let t = cstr("键盘背光控制");
         gtk_window_set_title(win, t.as_ptr());
-        gtk_window_set_default_size(win, 380, 300);
+        gtk_window_set_default_size(win, 400, 320);
         gtk_window_set_position(win, WIN_POS_CENTER);
-        g_signal_connect_data(
-            win,
-            b"destroy\0".as_ptr() as *const c_char,
-            Some(on_destroy),
-            ptr::null_mut(),
-            ptr::null_mut(),
-            0,
-        );
+        g_signal_connect_data(win, b"destroy\0".as_ptr() as *const c_char, Some(on_destroy), ptr::null_mut(), ptr::null_mut(), 0);
 
         let vbox = gtk_box_new(ORIENT_V, 8);
-
         add_label(vbox, "🎹 Clevo / 神舟 键盘背光");
 
-        // 状态
-        let st = cstr("状态: 正在读取…");
-        let lbl = gtk_label_new(st.as_ptr());
-        STATUS_LABEL = lbl;
+        let st0 = cstr("正在连接守护进程…");
+        let lbl = gtk_label_new(st0.as_ptr());
+        LABEL = lbl;
         gtk_box_pack_start(vbox, lbl, 0, 0, 6);
 
-        // 亮度滑块
-        add_label(vbox, "亮度（0 最亮 → 9 最暗）");
+        add_label(vbox, "亮度（0 = 最暗 → 9 = 最亮）");
         let scale = gtk_scale_new_with_range(ORIENT_H, 0.0, 9.0, 1.0);
-        if let Ok((lv, on)) = call("status", None) {
-            if lv >= 0 {
-                gtk_range_set_value(scale, lv as f64);
-                set_status(&status_text(lv, on));
-            }
+        SLIDER = scale;
+        // 初始值从守护进程读
+        if let Some(st) = send("{\"action\":\"status\"}") {
+            UPDATING = true;
+            gtk_range_set_value(scale, st.level as f64);
+            UPDATING = false;
+            set_label(&status_text(&st));
         }
-        g_signal_connect_data(
-            scale,
-            b"value-changed\0".as_ptr() as *const c_char,
-            Some(on_scale),
-            ptr::null_mut(),
-            ptr::null_mut(),
-            0,
-        );
+        g_signal_connect_data(scale, b"value-changed\0".as_ptr() as *const c_char, Some(on_scale), ptr::null_mut(), ptr::null_mut(), 0);
         gtk_box_pack_start(vbox, scale, 0, 1, 6);
 
-        // 按钮行
         let row1 = gtk_box_new(ORIENT_H, 8);
         add_button(row1, "开灯", on_on);
         add_button(row1, "关灯", on_off);
@@ -229,13 +239,26 @@ fn main() {
         add_button(row2, "暗一点", on_down);
         gtk_box_pack_start(vbox, row2, 0, 0, 4);
 
-        add_button(vbox, "刷新状态", on_refresh);
+        // 省电模式开关
+        let chk_text = cstr("省电模式（空闲 5 秒渐暗，有输入恢复）");
+        let chk = gtk_check_button_new_with_label(chk_text.as_ptr());
+        CHECK = chk;
+        if let Some(st) = send("{\"action\":\"status\"}") {
+            UPDATING = true;
+            gtk_toggle_button_set_active(chk, if st.idle_dim { 1 } else { 0 });
+            UPDATING = false;
+        }
+        g_signal_connect_data(chk, b"toggled\0".as_ptr() as *const c_char, Some(on_idle_toggle), ptr::null_mut(), ptr::null_mut(), 0);
+        gtk_box_pack_start(vbox, chk, 0, 0, 8);
 
-        add_label(vbox, "Fn 键：- 变暗  + 变亮  * 开关");
+        add_label(vbox, "Fn 键：- 变暗   + 变亮   * 开关");
 
         gtk_container_add(win, vbox);
         gtk_widget_show_all(win);
-        let _ = gtk_widget_queue_draw(win);
+
+        // 每 700ms 同步一次状态
+        g_timeout_add(700, Some(poll_status), ptr::null_mut());
+
         gtk_main();
     }
 }
