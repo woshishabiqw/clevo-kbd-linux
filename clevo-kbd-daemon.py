@@ -123,6 +123,8 @@ def main():
         sys.exit(1)
 
     level = load_level()
+    if level in (LEVEL_MIN, LEVEL_MAX):
+        level = 3
     was_on = True
     log("clevo-kbd-daemon 启动，当前记忆亮度 %d" % level)
 
@@ -187,17 +189,21 @@ def main():
                 continue
 
             if code == KEY_KBDILLUMUP:
-                if level > LEVEL_MIN:
-                    level -= 1
                 was_on = True
+                if level <= LEVEL_MIN:
+                    log("按键: 亮度+ (已是最亮 level 0)")
+                    continue
+                level -= 1
                 log("按键: 亮度+ -> level %d" % level)
                 if set_backlight(level):
                     save_level(level)
 
             elif code == KEY_KBDILLUMDOWN:
-                if level < LEVEL_MAX:
-                    level += 1
                 was_on = True
+                if level >= LEVEL_MAX:
+                    log("按键: 亮度- (已是最暗 level 9)")
+                    continue
+                level += 1
                 log("按键: 亮度- -> level %d" % level)
                 if set_backlight(level):
                     save_level(level)

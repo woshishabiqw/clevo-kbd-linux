@@ -19,6 +19,7 @@
 #include <linux/workqueue.h>
 #include <linux/mutex.h>
 #include <linux/input.h>
+#include <linux/jiffies.h>
 
 MODULE_LICENSE("GPL");
 MODULE_DESCRIPTION("Clevo/Hasee Fn hotkeys -> Linux input keys (for userspace daemon)");
@@ -59,6 +60,10 @@ static struct input_dev *clevo_input;
 static DEFINE_MUTEX(evnt_lock);
 static int ready;
 
+/* 去抖: EC 对一次按键会连发多次 notify，同一键码 300ms 内只处理一次 */
+static u32 last_code;
+static unsigned long last_jiffies;
+
 static u32 read_evnt(void)
 {
 	acpi_status status;
@@ -95,6 +100,15 @@ static void evnt_work_fn(struct work_struct *work)
 		mutex_unlock(&evnt_lock);
 		return;
 	}
+
+	/* 同一键码 300ms 内重复触发视为同一次按键 */
+	if (evnt == last_code && time_before(jiffies, last_jiffies + msecs_to_jiffies(300))) {
+		pr_debug(DRV_NAME ": KEY 0x%04x repeated, ignored\n", evnt);
+		mutex_unlock(&evnt_lock);
+		return;
+	}
+	last_code = evnt;
+	last_jiffies = jiffies;
 
 	for (i = 0; i < ARRAY_SIZE(keymap); i++) {
 		if (keymap[i].clevo_code == evnt) {
