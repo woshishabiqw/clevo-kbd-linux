@@ -34,14 +34,6 @@ unsafe extern "C" {
     fn gtk_spin_button_new_with_range(min: c_double, max: c_double, step: c_double) -> *mut c_void;
     fn gtk_spin_button_get_value_as_int(spin: *mut c_void) -> c_int;
     fn gtk_spin_button_set_value(spin: *mut c_void, value: c_double);
-    fn gtk_color_button_new() -> *mut c_void;
-    fn gtk_color_button_get_color(btn: *mut c_void, color: *mut c_void);
-    fn gtk_color_button_set_color(btn: *mut c_void, color: *const c_void);
-    fn gtk_widget_set_sensitive(w: *mut c_void, sensitive: c_int);
-    fn gtk_combo_box_text_new() -> *mut c_void;
-    fn gtk_combo_box_text_append_text(c: *mut c_void, text: *const c_char);
-    fn gtk_combo_box_get_active(c: *mut c_void) -> c_int;
-    fn gtk_combo_box_set_active(c: *mut c_void, index: c_int);
     fn gtk_toggle_button_get_active(b: *mut c_void) -> c_int;
     fn gtk_toggle_button_set_active(b: *mut c_void, active: c_int);
 
@@ -111,7 +103,6 @@ static mut SLIDER: *mut c_void = ptr::null_mut();
 static mut LABEL: *mut c_void = ptr::null_mut();
 static mut CHECK: *mut c_void = ptr::null_mut();
 static mut SPIN: *mut c_void = ptr::null_mut();
-static mut ZONE: *mut c_void = ptr::null_mut();
 static mut UPDATING: bool = false;
 
 unsafe fn set_label(text: &str) {
@@ -204,43 +195,16 @@ static PRESETS: [(&str, i32, i32, i32); 12] = [
     ("关灯色", 0, 0, 0),
 ];
 
-unsafe fn current_zone() -> i32 {
-    if ZONE.is_null() { return 1; }
-    match gtk_combo_box_get_active(ZONE) {
-        0 => 1, // 全部
-        1 => 2, // 左
-        2 => 3, // 中
-        3 => 4, // 右
-        4 => 8, // Logo/灯条
-        _ => 1,
-    }
-}
-
 unsafe extern "C" fn on_preset(_btn: *mut c_void, data: *mut c_void) {
     let idx = data as usize;
     if idx >= PRESETS.len() { return; }
     let (name, r, g, b) = PRESETS[idx];
-    let zone = current_zone();
+    let zone = 1; // 固件仅支持全部区域
     if let Some(st) = send(&format!(
         "{{\"action\":\"set_color\",\"r\":{r},\"g\":{g},\"b\":{b},\"zone\":{zone}}}"
     )) {
         set_label(&status_text(&st));
         let _ = name;
-    }
-}
-
-unsafe extern "C" fn on_color(btn: *mut c_void, _d: *mut c_void) {
-    // GdkRGBA: red, green, blue, alpha (f32 x4)
-    let mut rgba = [0.0f32; 4];
-    gtk_color_button_get_color(btn, rgba.as_mut_ptr() as *mut c_void);
-    let r = (rgba[0] * 255.0).round() as i32;
-    let g = (rgba[1] * 255.0).round() as i32;
-    let b = (rgba[2] * 255.0).round() as i32;
-    let zone = current_zone();
-    if let Some(st) = send(&format!(
-        "{{\"action\":\"set_color\",\"r\":{r},\"g\":{g},\"b\":{b},\"zone\":{zone}}}"
-    )) {
-        set_label(&status_text(&st));
     }
 }
 
@@ -373,21 +337,6 @@ fn main() {
         // ===== 颜色区 =====
         add_label(vbox, "── 键盘颜色 ──");
 
-        // 区域选择
-        let rowz = gtk_box_new(ORIENT_H, 8);
-        let lz = cstr("作用区域:");
-        let lz_lbl = gtk_label_new(lz.as_ptr());
-        gtk_box_pack_start(rowz, lz_lbl, 0, 0, 4);
-        let combo = gtk_combo_box_text_new();
-        for z in ["全部", "左区", "中区", "右区", "Logo/灯条"] {
-            let zc = cstr(z);
-            gtk_combo_box_text_append_text(combo, zc.as_ptr());
-        }
-        gtk_combo_box_set_active(combo, 0);
-        ZONE = combo;
-        gtk_box_pack_start(rowz, combo, 0, 0, 4);
-        gtk_box_pack_start(vbox, rowz, 0, 0, 4);
-
         // 预设色板（两行）
         let mut row = gtk_box_new(ORIENT_H, 4);
         for (i, p) in PRESETS.iter().enumerate() {
@@ -402,19 +351,6 @@ fn main() {
             }
         }
         gtk_box_pack_start(vbox, row, 0, 0, 2);
-
-        // 自定义取色
-        let rowc = gtk_box_new(ORIENT_H, 8);
-        let lc = cstr("自定义颜色:");
-        let l4 = gtk_label_new(lc.as_ptr());
-        gtk_box_pack_start(rowc, l4, 0, 0, 4);
-        let cbtn = gtk_color_button_new();
-        let white: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
-        gtk_color_button_set_color(cbtn, white.as_ptr() as *const c_void);
-        g_signal_connect_data(cbtn, b"color-set\0".as_ptr() as *const c_char,
-                              Some(on_color), ptr::null_mut(), ptr::null_mut(), 0);
-        gtk_box_pack_start(rowc, cbtn, 0, 0, 4);
-        gtk_box_pack_start(vbox, rowc, 0, 0, 4);
 
         add_button(vbox, "恢复默认设置", on_reset);
 

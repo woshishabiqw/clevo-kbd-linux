@@ -328,7 +328,8 @@ class Daemon:
         zc = zone_codes.get(int(zone), 0xF0)
 
         r_scaled = int(r * 200 / 255)
-        args = (zc << 24) | (r_scaled << 16) | (g << 8) | b
+        # 实测修正: G/B 字节顺序与固件相反（黄色曾显示为粉色）
+        args = (zc << 24) | (r_scaled << 16) | (b << 8) | g
         try:
             ret = _write_call("\\_SB.WMI.SCMD 0x00 0x67 0x%08x" % args)
             log("color zone=0x%02x RGB(%d,%d,%d)->R%d args=0x%08x ret=%s"
