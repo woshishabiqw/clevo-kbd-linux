@@ -25,6 +25,8 @@ import struct
 import glob
 import time
 import signal
+import socket
+import threading
 
 ACPI_CALL = "/proc/acpi/call"
 STATE_FILE = "/var/lib/clevo-kbd/level"
@@ -194,6 +196,96 @@ def main():
 
     threading.Thread(target=hkdr_watchdog, daemon=True).start()
 
+    # ---- 本地控制接口（供 GUI / 命令行使用，无需 root）----
+    SOCK_PATH = "/run/clevo-kbd/control.sock"
+
+    def handle_client(conn, level_ref):
+        try:
+            data = conn.recv(4096).decode(errors="ignore").strip()
+            if not data:
+                return
+            req = json.loads(data)
+            action = req.get("action", "")
+            cur = level_ref[0]
+
+            if action == "set_level":
+                new = int(req.get("level", cur))
+                new = max(LEVEL_MIN, min(LEVEL_MAX, new))
+                if set_backlight(new):
+                    level_ref[0] = new
+                    save_level(new)
+                resp = {"ok": True, "level": level_ref[0]}
+            elif action == "brighten":
+                if cur > LEVEL_MIN:
+                    new = cur - 1
+                    if set_backlight(new):
+                        level_ref[0] = new
+                        save_level(new)
+                resp = {"ok": True, "level": level_ref[0]}
+            elif action == "dim":
+                if cur < LEVEL_MAX:
+                    new = cur + 1
+                    if set_backlight(new):
+                        level_ref[0] = new
+                        save_level(new)
+                resp = {"ok": True, "level": level_ref[0]}
+            elif action == "toggle":
+                if level_ref[1]:
+                    set_backlight(LEVEL_OFF)
+                    level_ref[1] = False
+                else:
+                    set_backlight(level_ref[0])
+                    level_ref[1] = True
+                resp = {"ok": True, "level": level_ref[0], "on": level_ref[1]}
+            elif action == "off":
+                set_backlight(LEVEL_OFF)
+                level_ref[1] = False
+                resp = {"ok": True, "level": level_ref[0], "on": False}
+            elif action == "on":
+                set_backlight(level_ref[0])
+                level_ref[1] = True
+                resp = {"ok": True, "level": level_ref[0], "on": True}
+            elif action == "status":
+                resp = {"ok": True, "level": level_ref[0], "on": level_ref[1]}
+            else:
+                resp = {"ok": False, "error": "未知动作: %s" % action}
+            conn.sendall((json.dumps(resp) + "\n").encode())
+        except Exception as e:
+            try:
+                conn.sendall((json.dumps({"ok": False, "error": str(e)}) + "\n").encode())
+            except Exception:
+                pass
+        finally:
+            conn.close()
+
+    state = [level, was_on]
+
+    def socket_server():
+        os.makedirs(os.path.dirname(SOCK_PATH), exist_ok=True)
+        if os.path.exists(SOCK_PATH):
+            os.unlink(SOCK_PATH)
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv.bind(SOCK_PATH)
+        os.chmod(SOCK_PATH, 0o666)
+        srv.listen(8)
+        log("控制接口: %s" % SOCK_PATH)
+        while running["v"]:
+            try:
+                srv.settimeout(1.0)
+                conn, _ = srv.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            threading.Thread(target=handle_client, args=(conn, state), daemon=True).start()
+        srv.close()
+        try:
+            os.unlink(SOCK_PATH)
+        except Exception:
+            pass
+
+    threading.Thread(target=socket_server, daemon=True).start()
+
     fd = os.open(dev, os.O_RDONLY)
     last_code = -1
     last_ts = 0.0
@@ -232,6 +324,9 @@ def main():
                 log("按键码 %d 未配置动作，忽略" % code)
                 continue
 
+            level = state[0]
+            was_on = state[1]
+
             if action == "noop":
                 log("按键码 %d -> noop" % code)
 
@@ -243,6 +338,7 @@ def main():
                 level -= 1
                 log("动作 brighten -> level %d" % level)
                 if set_backlight(level):
+                    state[0] = level
                     save_level(level)
 
             elif action == "dim":
@@ -253,27 +349,28 @@ def main():
                 level += 1
                 log("动作 dim -> level %d" % level)
                 if set_backlight(level):
+                    state[0] = level
                     save_level(level)
 
             elif action == "toggle":
                 if was_on:
                     log("动作 toggle -> 关灯")
                     if set_backlight(LEVEL_OFF):
-                        was_on = False
+                        state[1] = False
                 else:
                     log("动作 toggle -> 开灯 level %d" % level)
                     if set_backlight(level):
-                        was_on = True
+                        state[1] = True
 
             elif action == "on":
                 log("动作 on -> level %d" % level)
                 if set_backlight(level):
-                    was_on = True
+                    state[1] = True
 
             elif action == "off":
                 log("动作 off -> 关灯")
                 if set_backlight(LEVEL_OFF):
-                    was_on = False
+                    state[1] = False
 
             else:
                 log("未知动作 '%s'（按键码 %d）" % (action, code))
