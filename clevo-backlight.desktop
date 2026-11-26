@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=Keyboard Backlight
+Name[zh_CN]=键盘背光控制
+Name[en]=Keyboard Backlight
+GenericName=Keyboard Backlight Control
+Comment=Control Clevo/Hasee keyboard backlight (no root required)
+Comment[zh_CN]=控制 Clevo/神舟键盘背光（无需 root）
+Exec=/usr/local/bin/clevo-kbd-gui
+Icon=input-keyboard
+Terminal=false
+Categories=Settings;HardwareSettings;Utility;
+Keywords=keyboard;backlight;led;键盘;背光;
+StartupNotify=true
+StartupWMClass=clevo-kbd-gui
