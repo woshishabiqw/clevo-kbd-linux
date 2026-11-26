@@ -339,6 +339,16 @@ class Daemon:
             return {"ok": False, "error": str(e)}
         return self.status()
 
+    def set_color_raw(self, a, b, c, zone=0xF0):
+        """原始注入: ARGS = (zone<<24) | (a<<16) | (b<<8) | c，不做缩放/交换。用于标定。"""
+        args = ((zone & 0xFF) << 24) | ((a & 0xFF) << 16) | ((b & 0xFF) << 8) | (c & 0xFF)
+        try:
+            ret = _write_call("\\_SB.WMI.SCMD 0x00 0x67 0x%08x" % args)
+            log("raw_color a=%d b=%d c=%d args=0x%08x ret=%s" % (a, b, c, args, ret))
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+        return self.status()
+
     def set_config(self, key, value):
         if key == "idle_timeout_s":
             self.idle_timeout = max(1, min(600, int(value)))
@@ -469,6 +479,8 @@ class Daemon:
                 resp = self.set_idle_dim(bool(req.get("enabled", False)))
             elif act == "set_color":
                 resp = self.set_color(req.get("r", 255), req.get("g", 255), req.get("b", 255), req.get("zone", 1))
+            elif act == "raw_color":
+                resp = self.set_color_raw(req.get("a", 0), req.get("b", 0), req.get("c", 0))
             elif act == "set_config":
                 resp = self.set_config(str(req.get("key", "")), req.get("value", 0))
             elif act == "reset_config":

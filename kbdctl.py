@@ -74,6 +74,12 @@ def main():
         zone = int(sys.argv[5]) if len(sys.argv) > 5 else 1
         show(call({"action": "set_color", "r": int(sys.argv[2]),
                    "g": int(sys.argv[3]), "b": int(sys.argv[4]), "zone": zone}))
+    elif cmd == "rawcolor":
+        if len(sys.argv) < 5:
+            print("用法: kbdctl rawcolor <a> <b> <c>")
+            return
+        show(call({"action": "raw_color", "a": int(sys.argv[2]),
+                   "b": int(sys.argv[3]), "c": int(sys.argv[4])}))
     elif cmd == "timeout":
         if len(sys.argv) < 3:
             print("用法: kbdctl timeout <秒>")
