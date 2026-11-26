@@ -151,6 +151,21 @@ def apply_ui_level(ui_level, on=True, quiet=False):
     return hw_write(UI_MAX - ui_level, quiet)
 
 
+def detect_rgb():
+    """检测是否存在 ITE RGB 控制器 (VID 048D, PID 8297)"""
+    try:
+        for m in glob.glob("/sys/bus/hid/devices/*/modalias"):
+            try:
+                txt = open(m).read()
+            except Exception:
+                continue
+            if "v0000048D" in txt.upper() or "048d" in txt.lower():
+                return True
+    except Exception:
+        pass
+    return False
+
+
 def load_map():
     m = dict(DEFAULT_MAP)
     try:
@@ -219,6 +234,9 @@ class Daemon:
         self.fade_ms = max(20, self.cfg.get("fade_ms", int))
 
         self.keymap = load_map()
+        self.rgb = detect_rgb()
+        if not self.rgb:
+            log("未检测到 RGB 控制器 (048D:8297)，颜色功能不可用（硬件限制）")
         self.on = True
         self.saved_level = max(1, self.ui_level)
         self.last_activity = time.time()
@@ -243,6 +261,7 @@ class Daemon:
             "idle_dim": self.idle_dim,
             "idle_timeout_s": self.idle_timeout,
             "fade_ms": self.fade_ms,
+            "rgb": self.rgb,
         }
 
     def _persist_level(self):
@@ -294,7 +313,9 @@ class Daemon:
         return self.status()
 
     def set_color(self, r, g, b):
-        """设置 RGB 颜色 (SCMD 0x67, Local7=0x0F, Local4=0x06) —— 需硬件支持"""
+        """设置 RGB 颜色 —— 需 ITE 048D:8297 HID 控制器，本机若无则不可用"""
+        if not self.rgb:
+            return {"ok": False, "error": "本机无 RGB 控制器 (048D:8297)，硬件不支持变色"}
         r = max(0, min(255, int(r)))
         g = max(0, min(255, int(g)))
         b = max(0, min(255, int(b)))

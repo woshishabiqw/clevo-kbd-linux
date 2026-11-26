@@ -37,6 +37,7 @@ unsafe extern "C" {
     fn gtk_color_button_new() -> *mut c_void;
     fn gtk_color_button_get_color(btn: *mut c_void, color: *mut c_void);
     fn gtk_color_button_set_color(btn: *mut c_void, color: *const c_void);
+    fn gtk_widget_set_sensitive(w: *mut c_void, sensitive: c_int);
     fn gtk_toggle_button_get_active(b: *mut c_void) -> c_int;
     fn gtk_toggle_button_set_active(b: *mut c_void, active: c_int);
 
@@ -70,6 +71,7 @@ struct Status {
     on: bool,
     idle_dim: bool,
     timeout: i32,
+    rgb: bool,
 }
 
 fn parse_status(resp: &str) -> Status {
@@ -87,7 +89,8 @@ fn parse_status(resp: &str) -> Status {
         level: get_i(resp, "level").unwrap_or(-1),
         on: get_b(resp, "on"),
         idle_dim: get_b(resp, "idle_dim"),
-        timeout: get_i(resp, "idle_timeout_s").unwrap_or(8),
+        timeout: get_i(resp, "idle_timeout_s").unwrap_or(20),
+        rgb: get_b(resp, "rgb"),
     }
 }
 
@@ -320,16 +323,25 @@ fn main() {
         gtk_box_pack_start(row3, spin, 0, 0, 4);
         gtk_box_pack_start(vbox, row3, 0, 0, 4);
 
-        // 颜色选择
+        // 颜色选择（硬件不支持时禁用）
+        let rgb_ok = send("{\"action\":\"status\"}").map(|s| s.rgb).unwrap_or(false);
         let rowc = gtk_box_new(ORIENT_H, 8);
-        let lc = cstr("键盘颜色（需硬件支持 RGB）:");
+        let lc_text = if rgb_ok {
+            "键盘颜色:"
+        } else {
+            "键盘颜色: 本机硬件不支持（无 048D:8297 RGB 控制器）"
+        };
+        let lc = cstr(lc_text);
         let l4 = gtk_label_new(lc.as_ptr());
         gtk_box_pack_start(rowc, l4, 0, 0, 4);
         let cbtn = gtk_color_button_new();
-        // 默认白色
         let white: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
         gtk_color_button_set_color(cbtn, white.as_ptr() as *const c_void);
-        g_signal_connect_data(cbtn, b"color-set\0".as_ptr() as *const c_char, Some(on_color), ptr::null_mut(), ptr::null_mut(), 0);
+        if rgb_ok {
+            g_signal_connect_data(cbtn, b"color-set\0".as_ptr() as *const c_char, Some(on_color), ptr::null_mut(), ptr::null_mut(), 0);
+        } else {
+            gtk_widget_set_sensitive(cbtn, 0);
+        }
         gtk_box_pack_start(rowc, cbtn, 0, 0, 4);
         gtk_box_pack_start(vbox, rowc, 0, 0, 4);
 
