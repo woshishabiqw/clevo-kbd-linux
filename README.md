@@ -11,6 +11,20 @@
 
 原因是厂商依赖 Windows 专有驱动（Clevo HotKey Filter Driver）拦截 Fn 键、控制背光。本项目通过逆向 ACPI DSDT 表和官方 Control Center 软件，在 Linux 下重新实现了这些功能。
 
+## 架构（v2.1）
+
+```
+Fn 键 → EC _Q50 → NEVT → WMI.EVTN → clevo_wmi_keys.ko（内核）
+                                        ↓ 上报 KEY_KBDILLUM*
+                              clevo-kbd-daemon（root 用户态）
+                                        ↓ 写 /proc/acpi/call
+                              ACPI SCMD(0x67) → EC → 键盘背光
+```
+
+> 为什么亮度由用户态守护进程写入：本机型上内核态 `acpi_evaluate_object`
+> 调用 `SCMD(0x67)` 不生效（EC 无响应），而用户态写 `/proc/acpi/call`
+> 经实测有效。因此驱动只负责按键翻译，实际写入交给 root 守护进程。
+
 ## 原理
 
 ### Fn 热键
@@ -56,7 +70,7 @@ sudo clevo-kbd-gui
 ### 方式一：deb 包（推荐，含 CLI + GUI）
 
 ```bash
-sudo dpkg -i clevo-kbd-control_1.3-1_amd64.deb
+sudo dpkg -i clevo-kbd-control_2.1-1_amd64.deb
 ```
 
 deb 包包含预编译模块（内核 `7.0.0-44-generic`）、`kbdctl` 命令和 `clevo-kbd-gui` 面板。其他内核版本请用源码编译。
