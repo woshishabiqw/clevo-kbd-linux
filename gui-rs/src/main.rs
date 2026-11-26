@@ -38,6 +38,10 @@ unsafe extern "C" {
     fn gtk_color_button_get_color(btn: *mut c_void, color: *mut c_void);
     fn gtk_color_button_set_color(btn: *mut c_void, color: *const c_void);
     fn gtk_widget_set_sensitive(w: *mut c_void, sensitive: c_int);
+    fn gtk_combo_box_text_new() -> *mut c_void;
+    fn gtk_combo_box_text_append_text(c: *mut c_void, text: *const c_char);
+    fn gtk_combo_box_get_active(c: *mut c_void) -> c_int;
+    fn gtk_combo_box_set_active(c: *mut c_void, index: c_int);
     fn gtk_toggle_button_get_active(b: *mut c_void) -> c_int;
     fn gtk_toggle_button_set_active(b: *mut c_void, active: c_int);
 
@@ -107,6 +111,7 @@ static mut SLIDER: *mut c_void = ptr::null_mut();
 static mut LABEL: *mut c_void = ptr::null_mut();
 static mut CHECK: *mut c_void = ptr::null_mut();
 static mut SPIN: *mut c_void = ptr::null_mut();
+static mut ZONE: *mut c_void = ptr::null_mut();
 static mut UPDATING: bool = false;
 
 unsafe fn set_label(text: &str) {
@@ -183,6 +188,47 @@ unsafe extern "C" fn on_timeout_changed(spin: *mut c_void, _d: *mut c_void) {
     }
 }
 
+// 预设色板 (名称, R, G, B)
+static PRESETS: [(&str, i32, i32, i32); 12] = [
+    ("红", 255, 0, 0),
+    ("橙", 255, 96, 0),
+    ("黄", 255, 200, 0),
+    ("绿", 0, 255, 0),
+    ("青", 0, 255, 180),
+    ("蓝", 0, 80, 255),
+    ("靛", 60, 0, 255),
+    ("紫", 160, 0, 255),
+    ("粉", 255, 0, 160),
+    ("白", 255, 255, 255),
+    ("暖白", 255, 220, 160),
+    ("关灯色", 0, 0, 0),
+];
+
+unsafe fn current_zone() -> i32 {
+    if ZONE.is_null() { return 1; }
+    match gtk_combo_box_get_active(ZONE) {
+        0 => 1, // 全部
+        1 => 2, // 左
+        2 => 3, // 中
+        3 => 4, // 右
+        4 => 8, // Logo/灯条
+        _ => 1,
+    }
+}
+
+unsafe extern "C" fn on_preset(_btn: *mut c_void, data: *mut c_void) {
+    let idx = data as usize;
+    if idx >= PRESETS.len() { return; }
+    let (name, r, g, b) = PRESETS[idx];
+    let zone = current_zone();
+    if let Some(st) = send(&format!(
+        "{{\"action\":\"set_color\",\"r\":{r},\"g\":{g},\"b\":{b},\"zone\":{zone}}}"
+    )) {
+        set_label(&status_text(&st));
+        let _ = name;
+    }
+}
+
 unsafe extern "C" fn on_color(btn: *mut c_void, _d: *mut c_void) {
     // GdkRGBA: red, green, blue, alpha (f32 x4)
     let mut rgba = [0.0f32; 4];
@@ -190,8 +236,9 @@ unsafe extern "C" fn on_color(btn: *mut c_void, _d: *mut c_void) {
     let r = (rgba[0] * 255.0).round() as i32;
     let g = (rgba[1] * 255.0).round() as i32;
     let b = (rgba[2] * 255.0).round() as i32;
+    let zone = current_zone();
     if let Some(st) = send(&format!(
-        "{{\"action\":\"set_color\",\"r\":{r},\"g\":{g},\"b\":{b}}}"
+        "{{\"action\":\"set_color\",\"r\":{r},\"g\":{g},\"b\":{b},\"zone\":{zone}}}"
     )) {
         set_label(&status_text(&st));
     }
@@ -260,7 +307,7 @@ fn main() {
         let win = gtk_window_new(WIN_TOPLEVEL);
         let t = cstr("键盘背光控制");
         gtk_window_set_title(win, t.as_ptr());
-        gtk_window_set_default_size(win, 400, 320);
+        gtk_window_set_default_size(win, 460, 560);
         gtk_window_set_position(win, WIN_POS_CENTER);
         g_signal_connect_data(win, b"destroy\0".as_ptr() as *const c_char, Some(on_destroy), ptr::null_mut(), ptr::null_mut(), 0);
 
@@ -323,25 +370,49 @@ fn main() {
         gtk_box_pack_start(row3, spin, 0, 0, 4);
         gtk_box_pack_start(vbox, row3, 0, 0, 4);
 
-        // 颜色选择（硬件不支持时禁用）
-        let rgb_ok = true; // 颜色走 ACPI 区域色协议，不再依赖 HID 控制器
+        // ===== 颜色区 =====
+        add_label(vbox, "── 键盘颜色 ──");
+
+        // 区域选择
+        let rowz = gtk_box_new(ORIENT_H, 8);
+        let lz = cstr("作用区域:");
+        let lz_lbl = gtk_label_new(lz.as_ptr());
+        gtk_box_pack_start(rowz, lz_lbl, 0, 0, 4);
+        let combo = gtk_combo_box_text_new();
+        for z in ["全部", "左区", "中区", "右区", "Logo/灯条"] {
+            let zc = cstr(z);
+            gtk_combo_box_text_append_text(combo, zc.as_ptr());
+        }
+        gtk_combo_box_set_active(combo, 0);
+        ZONE = combo;
+        gtk_box_pack_start(rowz, combo, 0, 0, 4);
+        gtk_box_pack_start(vbox, rowz, 0, 0, 4);
+
+        // 预设色板（两行）
+        let mut row = gtk_box_new(ORIENT_H, 4);
+        for (i, p) in PRESETS.iter().enumerate() {
+            let label = cstr(p.0);
+            let btn = gtk_button_new_with_label(label.as_ptr());
+            g_signal_connect_data(btn, b"clicked\0".as_ptr() as *const c_char,
+                                  Some(on_preset), i as *mut c_void, ptr::null_mut(), 0);
+            gtk_box_pack_start(row, btn, 1, 1, 2);
+            if i == 5 {
+                gtk_box_pack_start(vbox, row, 0, 0, 2);
+                row = gtk_box_new(ORIENT_H, 4);
+            }
+        }
+        gtk_box_pack_start(vbox, row, 0, 0, 2);
+
+        // 自定义取色
         let rowc = gtk_box_new(ORIENT_H, 8);
-        let lc_text = if rgb_ok {
-            "键盘颜色:"
-        } else {
-            "键盘颜色: 本机硬件不支持（无 048D:8297 RGB 控制器）"
-        };
-        let lc = cstr(lc_text);
+        let lc = cstr("自定义颜色:");
         let l4 = gtk_label_new(lc.as_ptr());
         gtk_box_pack_start(rowc, l4, 0, 0, 4);
         let cbtn = gtk_color_button_new();
         let white: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
         gtk_color_button_set_color(cbtn, white.as_ptr() as *const c_void);
-        if rgb_ok {
-            g_signal_connect_data(cbtn, b"color-set\0".as_ptr() as *const c_char, Some(on_color), ptr::null_mut(), ptr::null_mut(), 0);
-        } else {
-            gtk_widget_set_sensitive(cbtn, 0);
-        }
+        g_signal_connect_data(cbtn, b"color-set\0".as_ptr() as *const c_char,
+                              Some(on_color), ptr::null_mut(), ptr::null_mut(), 0);
         gtk_box_pack_start(rowc, cbtn, 0, 0, 4);
         gtk_box_pack_start(vbox, rowc, 0, 0, 4);
 
