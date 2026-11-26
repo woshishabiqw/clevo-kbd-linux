@@ -67,6 +67,7 @@ struct Status {
     on: bool,
     idle_dim: bool,
     timeout: i32,
+    #[allow(dead_code)]
     rgb: bool,
 }
 

@@ -1,10 +1,12 @@
 __pycache__/
 *.pyc
+.build/
+gui-rs/target/
 *.ko
 *.o
 *.mod
 *.mod.c
 *.symvers
 *.order
+*.cmd
 .tmp_versions/
-target/
