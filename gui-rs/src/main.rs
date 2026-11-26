@@ -324,7 +324,7 @@ fn main() {
         gtk_box_pack_start(vbox, row3, 0, 0, 4);
 
         // 颜色选择（硬件不支持时禁用）
-        let rgb_ok = send("{\"action\":\"status\"}").map(|s| s.rgb).unwrap_or(false);
+        let rgb_ok = true; // 颜色走 ACPI 区域色协议，不再依赖 HID 控制器
         let rowc = gtk_box_new(ORIENT_H, 8);
         let lc_text = if rgb_ok {
             "键盘颜色:"

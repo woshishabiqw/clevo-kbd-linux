@@ -234,9 +234,8 @@ class Daemon:
         self.fade_ms = max(20, self.cfg.get("fade_ms", int))
 
         self.keymap = load_map()
-        self.rgb = detect_rgb()
-        if not self.rgb:
-            log("未检测到 RGB 控制器 (048D:8297)，颜色功能不可用（硬件限制）")
+        # 颜色走 ACPI SCMD(0x67) 区域色协议（逆向自官方面板），不依赖 USB HID
+        self.rgb = True
         self.on = True
         self.saved_level = max(1, self.ui_level)
         self.last_activity = time.time()
@@ -312,17 +311,28 @@ class Daemon:
         log("省电模式: %s" % ("开启" if self.idle_dim else "关闭"))
         return self.status()
 
-    def set_color(self, r, g, b):
-        """设置 RGB 颜色 —— 需 ITE 048D:8297 HID 控制器，本机若无则不可用"""
-        if not self.rgb:
-            return {"ok": False, "error": "本机无 RGB 控制器 (048D:8297)，硬件不支持变色"}
+    def set_color(self, r, g, b, zone=1):
+        """设置键盘颜色 (逆向自 Control Center LedKeyboardSetting.exe)
+
+        协议: SCMD(0x67, ARGS)
+          ARGS = (zone_code << 24) | (R*200/255 << 16) | (G << 8) | B
+          zone_code: 0xF0=全部 0xF1=左 0xF2=中 0xF3=右 0xF6=Logo/灯条
+
+        说明: R 通道固件上限 200 (0xC8)，需按 200/255 缩放；
+              EXE 里对 R=0,G=255,B=127 有特殊值 0x460000 例外，此处忽略。
+        """
         r = max(0, min(255, int(r)))
         g = max(0, min(255, int(g)))
         b = max(0, min(255, int(b)))
-        args = (0x0F << 28) | (0x06 << 24) | (r << 16) | (g << 8) | b
+        zone_codes = {1: 0xF0, 2: 0xF1, 3: 0xF2, 4: 0xF3, 8: 0xF6}
+        zc = zone_codes.get(int(zone), 0xF0)
+
+        r_scaled = int(r * 200 / 255)
+        args = (zc << 24) | (r_scaled << 16) | (g << 8) | b
         try:
             ret = _write_call("\\_SB.WMI.SCMD 0x00 0x67 0x%08x" % args)
-            log("color RGB(%d,%d,%d) args=0x%08x ret=%s" % (r, g, b, args, ret))
+            log("color zone=0x%02x RGB(%d,%d,%d)->R%d args=0x%08x ret=%s"
+                % (zc, r, g, b, r_scaled, args, ret))
         except Exception as e:
             log("颜色写入失败: %s" % e)
             return {"ok": False, "error": str(e)}
@@ -457,7 +467,7 @@ class Daemon:
             elif act == "idle_dim":
                 resp = self.set_idle_dim(bool(req.get("enabled", False)))
             elif act == "set_color":
-                resp = self.set_color(req.get("r", 255), req.get("g", 255), req.get("b", 255))
+                resp = self.set_color(req.get("r", 255), req.get("g", 255), req.get("b", 255), req.get("zone", 1))
             elif act == "set_config":
                 resp = self.set_config(str(req.get("key", "")), req.get("value", 0))
             elif act == "reset_config":
