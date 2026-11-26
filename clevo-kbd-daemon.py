@@ -40,7 +40,7 @@ ACCEL_MAX_STEP = 9
 DEFAULTS = {
     "level": "5",
     "idle_dim": "1",
-    "idle_timeout_s": "8",
+    "idle_timeout_s": "20",
     "fade_ms": "100",
 }
 
@@ -71,6 +71,16 @@ class Config:
                 "INSERT OR IGNORE INTO settings(key, value) VALUES(?, ?)", (k, v)
             )
         self.conn.commit()
+
+        # 兼容旧默认值: 曾经默认 8 秒 -> 新默认 20 秒
+        row = self.conn.execute(
+            "SELECT value FROM settings WHERE key='idle_timeout_s'"
+        ).fetchone()
+        if row and row[0] == "8":
+            self.conn.execute(
+                "UPDATE settings SET value=? WHERE key='idle_timeout_s'", ("20",)
+            )
+            self.conn.commit()
 
     def get(self, key, cast=str):
         with self.lock:
@@ -283,6 +293,20 @@ class Daemon:
         log("省电模式: %s" % ("开启" if self.idle_dim else "关闭"))
         return self.status()
 
+    def set_color(self, r, g, b):
+        """设置 RGB 颜色 (SCMD 0x67, Local7=0x0F, Local4=0x06) —— 需硬件支持"""
+        r = max(0, min(255, int(r)))
+        g = max(0, min(255, int(g)))
+        b = max(0, min(255, int(b)))
+        args = (0x0F << 28) | (0x06 << 24) | (r << 16) | (g << 8) | b
+        try:
+            ret = _write_call("\\_SB.WMI.SCMD 0x00 0x67 0x%08x" % args)
+            log("color RGB(%d,%d,%d) args=0x%08x ret=%s" % (r, g, b, args, ret))
+        except Exception as e:
+            log("颜色写入失败: %s" % e)
+            return {"ok": False, "error": str(e)}
+        return self.status()
+
     def set_config(self, key, value):
         if key == "idle_timeout_s":
             self.idle_timeout = max(1, min(600, int(value)))
@@ -411,6 +435,8 @@ class Daemon:
                 resp = self.turn_off()
             elif act == "idle_dim":
                 resp = self.set_idle_dim(bool(req.get("enabled", False)))
+            elif act == "set_color":
+                resp = self.set_color(req.get("r", 255), req.get("g", 255), req.get("b", 255))
             elif act == "set_config":
                 resp = self.set_config(str(req.get("key", "")), req.get("value", 0))
             elif act == "reset_config":

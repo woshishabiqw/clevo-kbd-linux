@@ -12,6 +12,7 @@ kbdctl - Clevo 键盘背光命令行工具（免 root，通过守护进程 socke
   kbdctl idle on | off          # 省电模式（空闲渐暗）
   kbdctl timeout <秒>           # 设置空闲超时（默认 8 秒）
   kbdctl reset                  # 恢复默认设置
+  kbdctl color <R> <G> <B>      # 设置颜色（需硬件支持）
 """
 import sys
 import json
@@ -66,6 +67,12 @@ def main():
         show(call({"action": "dim"}))
     elif cmd == "toggle":
         show(call({"action": "toggle"}))
+    elif cmd == "color":
+        if len(sys.argv) < 5:
+            print("用法: kbdctl color <R> <G> <B>   (0-255)")
+            return
+        show(call({"action": "set_color", "r": int(sys.argv[2]),
+                   "g": int(sys.argv[3]), "b": int(sys.argv[4])}))
     elif cmd == "timeout":
         if len(sys.argv) < 3:
             print("用法: kbdctl timeout <秒>")

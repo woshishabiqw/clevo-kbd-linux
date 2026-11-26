@@ -34,6 +34,9 @@ unsafe extern "C" {
     fn gtk_spin_button_new_with_range(min: c_double, max: c_double, step: c_double) -> *mut c_void;
     fn gtk_spin_button_get_value_as_int(spin: *mut c_void) -> c_int;
     fn gtk_spin_button_set_value(spin: *mut c_void, value: c_double);
+    fn gtk_color_button_new() -> *mut c_void;
+    fn gtk_color_button_get_color(btn: *mut c_void, color: *mut c_void);
+    fn gtk_color_button_set_color(btn: *mut c_void, color: *const c_void);
     fn gtk_toggle_button_get_active(b: *mut c_void) -> c_int;
     fn gtk_toggle_button_set_active(b: *mut c_void, active: c_int);
 
@@ -177,6 +180,20 @@ unsafe extern "C" fn on_timeout_changed(spin: *mut c_void, _d: *mut c_void) {
     }
 }
 
+unsafe extern "C" fn on_color(btn: *mut c_void, _d: *mut c_void) {
+    // GdkRGBA: red, green, blue, alpha (f32 x4)
+    let mut rgba = [0.0f32; 4];
+    gtk_color_button_get_color(btn, rgba.as_mut_ptr() as *mut c_void);
+    let r = (rgba[0] * 255.0).round() as i32;
+    let g = (rgba[1] * 255.0).round() as i32;
+    let b = (rgba[2] * 255.0).round() as i32;
+    if let Some(st) = send(&format!(
+        "{{\"action\":\"set_color\",\"r\":{r},\"g\":{g},\"b\":{b}}}"
+    )) {
+        set_label(&status_text(&st));
+    }
+}
+
 unsafe extern "C" fn on_reset(_b: *mut c_void, _d: *mut c_void) {
     if let Some(st) = send("{\"action\":\"reset_config\"}") {
         UPDATING = true;
@@ -302,6 +319,19 @@ fn main() {
         g_signal_connect_data(spin, b"value-changed\0".as_ptr() as *const c_char, Some(on_timeout_changed), ptr::null_mut(), ptr::null_mut(), 0);
         gtk_box_pack_start(row3, spin, 0, 0, 4);
         gtk_box_pack_start(vbox, row3, 0, 0, 4);
+
+        // 颜色选择
+        let rowc = gtk_box_new(ORIENT_H, 8);
+        let lc = cstr("键盘颜色（需硬件支持 RGB）:");
+        let l4 = gtk_label_new(lc.as_ptr());
+        gtk_box_pack_start(rowc, l4, 0, 0, 4);
+        let cbtn = gtk_color_button_new();
+        // 默认白色
+        let white: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
+        gtk_color_button_set_color(cbtn, white.as_ptr() as *const c_void);
+        g_signal_connect_data(cbtn, b"color-set\0".as_ptr() as *const c_char, Some(on_color), ptr::null_mut(), ptr::null_mut(), 0);
+        gtk_box_pack_start(rowc, cbtn, 0, 0, 4);
+        gtk_box_pack_start(vbox, rowc, 0, 0, 4);
 
         add_button(vbox, "恢复默认设置", on_reset);
 
