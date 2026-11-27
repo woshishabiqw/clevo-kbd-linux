@@ -332,8 +332,8 @@ class Daemon:
         args = (zc << 24) | (b << 16) | (r << 8) | g
         try:
             ret = _write_call("\\_SB.WMI.SCMD 0x00 0x67 0x%08x" % args)
-            log("color zone=0x%02x RGB(%d,%d,%d)->R%d args=0x%08x ret=%s"
-                % (zc, r, g, b, r_scaled, args, ret))
+            log("color zone=0x%02x RGB(%d,%d,%d) args=0x%08x ret=%s"
+                % (zc, r, g, b, args, ret))
         except Exception as e:
             log("颜色写入失败: %s" % e)
             return {"ok": False, "error": str(e)}
@@ -557,20 +557,41 @@ class Daemon:
 
         threading.Thread(target=watchdog, daemon=True).start()
 
+        # fds: fd -> (path, kind)，kind ∈ {"clevo", "activity"}
         fds = {}
-        try:
-            fds[os.open(dev, os.O_RDONLY | os.O_NONBLOCK)] = "clevo"
-        except Exception as e:
-            log("打开 %s 失败: %s" % (dev, e))
-            sys.exit(1)
-        log("监听热键: %s" % dev)
 
-        for d in find_activity_devices():
+        def open_dev(path, kind):
             try:
-                fds[os.open(d, os.O_RDONLY | os.O_NONBLOCK)] = "activity"
+                fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+            except Exception as e:
+                log("打开 %s 失败: %s" % (path, e))
+                return False
+            fds[fd] = (path, kind)
+            return True
+
+        def close_fd(fd):
+            fds.pop(fd, None)
+            try:
+                os.close(fd)
             except Exception:
                 pass
-        log("监听活动设备: %d 个" % sum(1 for v in fds.values() if v == "activity"))
+
+        def rescan():
+            """补扫新增/重新枚举的设备（已断开的 fd 在读循环中移除）"""
+            clevo = find_clevo_device()
+            if clevo and not any(k == "clevo" for _p, k in fds.values()):
+                if open_dev(clevo, "clevo"):
+                    log("监听热键: %s" % clevo)
+            opened = {p for p, _k in fds.values()}
+            for d in find_activity_devices():
+                if d not in opened:
+                    open_dev(d, "activity")
+
+        if not open_dev(dev, "clevo"):
+            sys.exit(1)
+        log("监听热键: %s" % dev)
+        rescan()
+        log("监听活动设备: %d 个" % sum(1 for _p, k in fds.values() if k == "activity"))
 
         def stop(signum, frame):
             self.running = False
@@ -578,23 +599,45 @@ class Daemon:
         signal.signal(signal.SIGTERM, stop)
         signal.signal(signal.SIGINT, stop)
 
+        last_scan = time.time()
         while self.running:
+            # 定期补扫，捡回被重新枚举的设备（模块重载 / USB 拔插等）
+            now = time.time()
+            if now - last_scan >= 3.0:
+                last_scan = now
+                rescan()
+
             try:
                 ready, _, _ = select.select(list(fds.keys()), [], [], 0.05)
             except InterruptedError:
                 continue
             except OSError:
-                break
+                # 有坏 fd 时 select 会持续报错，清空后重扫
+                for fd in list(fds):
+                    close_fd(fd)
+                last_scan = 0.0
+                continue
 
             for fd in ready:
-                kind = fds[fd]
+                info = fds.get(fd)
+                if info is None:
+                    continue
+                path, kind = info
                 try:
                     data = os.read(fd, EVENT_SIZE * 16)
                 except (BlockingIOError, InterruptedError):
                     continue
-                except OSError:
+                except OSError as e:
+                    log("设备读取失败 %s：%s，移除并重扫" % (path, e))
+                    close_fd(fd)
+                    last_scan = 0.0
                     continue
                 if not data:
+                    # 关键修复: 设备断开(EOF)必须移除 fd，
+                    # 否则 select 永远认为它可读 -> 主循环 100% 空转烧 CPU
+                    log("设备已断开 %s，移除并重扫" % path)
+                    close_fd(fd)
+                    last_scan = 0.0
                     continue
                 for off in range(0, len(data) - EVENT_SIZE + 1, EVENT_SIZE):
                     _s, _u, etype, code, value = struct.unpack_from(EVENT_FMT, data, off)
@@ -604,10 +647,10 @@ class Daemon:
                         continue
                     if etype != EV_KEY or value != 1:
                         continue
-                    now = time.time()
-                    if code == self.last_code and (now - self.last_ts) * 1000 < DEBOUNCE_MS:
+                    t = time.time()
+                    if code == self.last_code and (t - self.last_ts) * 1000 < DEBOUNCE_MS:
                         continue
-                    self.last_code, self.last_ts = code, now
+                    self.last_code, self.last_ts = code, t
                     self.activity()
                     action = self.keymap.get(code)
                     if action is None:

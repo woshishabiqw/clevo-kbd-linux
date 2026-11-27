@@ -361,7 +361,7 @@ fn main() {
         gtk_widget_show_all(win);
 
         // 每 700ms 同步一次状态
-        g_timeout_add(150, Some(poll_status), ptr::null_mut());
+        g_timeout_add(700, Some(poll_status), ptr::null_mut());
 
         gtk_main();
     }
